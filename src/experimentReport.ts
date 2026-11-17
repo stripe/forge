@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import {
+  experimentRunDiagnosticSchema,
   experimentRunErrorCodeSchema,
   experimentRunIdSchema,
 } from './experimentModel.ts';
@@ -143,12 +144,28 @@ const runSchema = z
     run_id: experimentRunIdSchema.nullable(),
     state: z.enum(['pending', 'completed', 'errored']),
     error_code: experimentRunErrorCodeSchema.nullable(),
+    diagnostic: experimentRunDiagnosticSchema.pick({ phase: true }).optional(),
     attempt_count: count.max(10_000),
+    /** Relative to the report's `result_root` when present, otherwise to the report's directory. */
     result_path: z.string().max(160).nullable(),
+    /** Regrade reports only: the evaluation behind this row's scores, relative to the report's directory. */
+    regrade_path: z.string().max(160).optional(),
+    rate_limit_wait_ms: count.optional(),
     evaluation: evaluationSchema.nullable(),
   })
   .strict()
   .superRefine((run, context) => {
+    if (
+      run.regrade_path !== undefined &&
+      (run.state !== 'completed' ||
+        run.regrade_path !== `runs/${run.run_id}.json`)
+    ) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          'A regrade path belongs to a completed run as runs/<run_id>.json.',
+      });
+    }
     const pending = run.state === 'pending';
     const completed = run.state === 'completed';
     if (
@@ -157,6 +174,7 @@ const runSchema = z
       (pending && run.result_path !== null) ||
       completed !== (run.evaluation !== null) ||
       (run.state === 'errored') !== (run.error_code !== null) ||
+      (run.state !== 'errored' && run.diagnostic !== undefined) ||
       (completed && run.result_path === null) ||
       (run.result_path !== null &&
         run.result_path !== `runs/${run.run_id}/result.json`)
@@ -169,6 +187,9 @@ const runSchema = z
   });
 const statisticsSchema = z
   .object({
+    rate_limit_wait_ms: count.optional(),
+    /** Runs that contributed a measured wait; compare with `selections`. */
+    rate_limit_wait_runs: count.optional(),
     selections: count,
     completed: count,
     errored: count,
@@ -222,6 +243,8 @@ const reportSchema = z
     experiment_run_id: experimentRunIdSchema,
     generated_at: z.string().datetime(),
     checkpoint_sha256: digest,
+    /** Regrade reports only: the source experiment run that `result_path` values resolve against. */
+    result_root: z.string().min(1).max(4096).optional(),
     summary: statisticsSchema,
     cases: z.array(caseSchema).min(1).max(100_000),
     runs: z.array(runSchema).min(1).max(100_000),
@@ -304,12 +327,16 @@ export function buildExperimentRunReport(input: {
   generatedAt: string;
   checkpointBody: string;
   runs: ExperimentRunReportRunV1[];
+  resultRoot?: string;
 }): ExperimentRunReportV1 {
   return parseExperimentRunReport({
     forge: FORGE_BUILD_IDENTITY,
     experiment_run_id: input.experimentRunId,
     generated_at: input.generatedAt,
     checkpoint_sha256: sha256Digest(input.checkpointBody),
+    ...(input.resultRoot === undefined
+      ? {}
+      : { result_root: input.resultRoot }),
     ...aggregateRuns(input.runs),
     runs: input.runs,
   });
@@ -400,6 +427,17 @@ function statistics(
     }
   }
   return {
+    ...(runs.some((run) => run.rate_limit_wait_ms !== undefined)
+      ? {
+          rate_limit_wait_ms: runs.reduce(
+            (total, run) => total + (run.rate_limit_wait_ms ?? 0),
+            0,
+          ),
+          rate_limit_wait_runs: runs.filter(
+            (run) => run.rate_limit_wait_ms !== undefined,
+          ).length,
+        }
+      : {}),
     selections: runs.length,
     completed,
     errored,

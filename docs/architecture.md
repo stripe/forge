@@ -304,8 +304,23 @@ directories. Every new invocation receives a distinct experiment run ID.
 The checkpoint records its producing `forge` build identity and binds that ID
 to its directory. Each entry records its selection, canonical plan SHA-256,
 and ordered attempts with a unique eval run ID and `running`, `completed`, or
-`errored` state. Errored attempts retain only a stable error code. A bounded
-worker pool executes pending plans;
+`errored` state. Errored attempts retain a stable error code and an optional
+`diagnostic` with the execution phase, reason (`failure`, `timeout`, or
+`cancelled`), and a bounded message. Execution-boundary diagnostics appear in
+progress events and inspection outcomes even when no run artifact was committed.
+Attempts retain a known phase separately in optional `error_phase`, so dropping
+message detail does not lose it. Execution diagnostics are minted by an internal
+engine factory, outside the public `ForgeExecutionError` constructor. The scheduler
+reads only engine-owned diagnostics, ignoring host-added properties and getters,
+then validates them against the bounded strict schema before persistence. Missing,
+malformed, empty, or oversized detail is omitted while the stable code and valid
+phase remain. Plain host callback errors retain only a stable code. Report rows
+retain that code and `diagnostic.phase`, without diagnostic messages or reasons;
+older records may omit phase and diagnostic fields. Committed role-player failures
+recover their diagnostic from the verified result when its optional final message
+passes the same schema, including after a checkpoint interruption. Their bounded
+provider error text remains in attempt diagnostics and stderr progress, outside
+the report. A bounded worker pool executes pending plans;
 one coordinator serializes reservations, checkpoint mutations, and writes so
 out-of-order completions cannot overwrite one another. `jobs` defaults to one
 and is scheduling policy, excluded from plan identities. Checkpoint updates use
@@ -952,6 +967,14 @@ receipts. `createOpenCodeAdapter` accepts explicit `baseUrl`, `credential`, `id`
 options; the CLI supplies its endpoint and credential binding as documented
 in the [README](../README.md#opencode-setup).
 
+The Codex stream parser accepts the pinned CLI's exact missing-model-metadata
+advisory for the selected model after `thread.started` and before `turn.started`.
+The adapter passes that model on initial and resumed sends; direct
+`parseCodexStream` callers must supply `options.model` to accept it. Codex then
+uses fallback model metadata, which may degrade performance. Other error items
+still fail unless they match the existing invocation-scoped hook or project
+config advisories.
+
 All adapters support explicit logical layouts for external runtimes and reject
 runtime paths that do not match the pinned adapter layout. Built-in adapters and
 completion providers use the Forge package version as their implementation
@@ -988,10 +1011,20 @@ including the final allowed turn. The loop stops with:
 - `max_turns` after the final response has been assessed; or
 - `role_player_error` after structured-output/request retry exhaustion.
 
-Each Ava decision has at most three attempts with fixed one- and five-second
-retry waits. Exhaustion is a recordable interaction outcome, not a fatal run
-error. If it happens before the first agent turn, Forge emits a system-only
-fallback trajectory and records a null agent session identity.
+Each Ava decision uses the shared [host completion retry policy](#host-side-completion-providers).
+Exhaustion is a recordable interaction outcome, not a fatal run error. If it
+happens before the first agent turn, Forge emits a system-only fallback
+trajectory and records a null agent session identity.
+
+Exhausted decisions record a final `message` alongside the error type, attempt
+count, and summary explanation in `interaction.json` and `result.json`.
+Parse messages identify invalid JSON, the first fixed-schema path/category,
+or the specific Ava rule violated (such as a list or leaked private need).
+They never include rejected responses, received values, or unknown keys.
+Request messages retain a bounded, credential-redacted provider error message,
+using the same policy as criterion judging. Standalone Ava callers can provide
+`redactionSecrets` in execution options for custom invokers. These diagnostics
+do not change retries or stop semantics.
 
 `interaction.json` is a post-run audit of public turns plus Ava's need and
 decision history. It is never an execution input and is never supplied to the
@@ -1017,13 +1050,93 @@ The completion runtime:
 The built-in Anthropic and OpenAI providers use Node's native `fetch` with
 strict structured output through Messages and Responses respectively. The
 OpenAI provider disables response storage, normalizes cached input usage, and
-ignores reasoning blocks. Both bound requests, responses, and duration, reject
-redirects, and expose errors without provider response bodies. OpenAI projects
+ignores reasoning blocks; Anthropic excludes thinking blocks. Both bound
+requests, responses, and duration, reject redirects, and expose errors without
+provider response bodies. OpenAI projects
 `uniqueItems` out of generation schemas; Ava still validates uniqueness locally.
+Ava and the judge omit temperature, leaving sampling at the model default.
+The public `CompletionRequest.temperature` field remains available to external
+callers. Anthropic forwards it when provided; models that reject sampling
+parameters may reject the request. OpenAI omits it for GPT-5-and-later
+and o-series identifiers.
 Provider-specific output budgets account for reasoning tokens without changing
 Ava or judge validation. Compatible endpoints and credentials are explicit host
 configuration; neither enters plans or results. See the README's
 [credentials](../README.md#requirements--credentials) for CLI bindings.
+The Anthropic provider supports Claude Haiku, Sonnet, and Opus 4.5 or newer.
+Its pure requirements validation explicitly rejects Claude Fable as a judge
+or Ava model before credentials or requests; coding-agent selection is separate.
+
+Ava and criterion judging share one retry policy per logical request:
+
+- HTTP 429, and HTTP 503 with a valid `Retry-After`, have six retry waits.
+  Their base delays are 2, 4, 8, 16, 32, and 64 seconds. Jitter scales each
+  delay to 75–100% of its base. `Retry-After` seconds or an HTTP date can
+  increase that single delay, capped at 64 seconds. Zero, past, or smaller
+  hints never shorten the scheduled backoff.
+- A recognized `insufficient_quota` error is permanent and ends the request
+  without another call or wait, including when HTTP 429 carries `Retry-After`.
+- HTTP 400, 401, 403, 404, recognized invalid-request/authentication errors,
+  and malformed structured output use the short 1- and 5-second schedule.
+- Other failures, including unclassified custom-provider errors, HTTP 5xx
+  without the rate-limit signal (including the recognized `overloaded_error`,
+  `api_error`, and `server_error` codes), transport errors, and timeouts, get three
+  retries with 4-, 16-, and 64-second base delays and the same jitter.
+
+Whether each recognized provider error code is permanent, a request fault, or
+follows the HTTP status is one exhaustive table in
+[`completionObservation.ts`](https://github.com/stripe/forge/blob/main/src/contracts/completionObservation.ts), so a
+new code cannot ship unclassified. A custom `CompletionProvider` steers the
+policy only by throwing a `CompletionInvocationError`, or an error with a
+string `code` and an `observation` of the same shape; the
+`CompletionProvider.complete` documentation lists the effects. Providers must
+not retry on their own.
+
+Rate-limit, short, and fallback retries each have a separate budget per logical
+request. Mixed failures can use at most 12 calls in total. Failures that cannot
+be classified use the bounded fallback schedule; non-finite random samples use
+the full scheduled delay. Cancellation interrupts waits and prevents further
+calls. Waits spend the plan's run timeout. When the next wait would reach that
+deadline, the request is exhausted instead: a judge criterion records
+`request_error` and the run still commits, so a rate-limited judge cannot cost
+the run its result. A wait already in progress when the deadline fires, or a
+provider call that outlasts it, still aborts the run. Regrades have no run
+deadline. Clock, random source, and sleep can be supplied through Ava and
+judge execution options, and through the `completionRetry` input of the
+regrade functions, for deterministic hosts.
+The exported legacy attempt constants describe the short schedule. Observation
+callbacks cannot change retry or cancellation outcomes. If the measurement
+clock fails, the per-call wait stays absent (unknown) rather than becoming zero.
+
+Built-in HTTP failures carry a `CompletionTransportObservation` with origin
+`host_transport` through the public `CompletionInvocationError`. It includes
+HTTP status and, when valid, normalized `retry_after_ms`, a request ID, and a
+recognized provider error code. OpenAI reads only `x-request-id`; Anthropic
+reads only `request-id`. IDs must be at most 128 ASCII letters, digits,
+underscores, or hyphens and begin with a letter or digit. The error-envelope
+parser reads at most 16 KiB and accepts only the
+[recognized code/type values](https://github.com/stripe/forge/blob/main/src/contracts/completionObservation.ts).
+Bodies, arbitrary headers, and endpoint URLs are never retained. An unreadable
+or locked error body leaves the provider error code unknown while preserving
+validated headers and status. Cleanup does not wait for stream cancellation.
+
+`result.json.completion_calls` retains the first 1,024 provider calls per
+eval, including failures before a later success. Optional `http_status`,
+`request_id`, `provider_error_code`, `retry_ordinal`, and `retry` fields
+record each subattempt. `status` stays the call's own outcome. Ordinals start
+at zero for each Ava decision or judge criterion. `retry` appears when the
+retry policy decided after the call: `decision` is `retry`, `rate_limit_retry`,
+or `exhausted`, and `wait_ms` measures elapsed sleep, bounded by the selected
+delay, including interrupted waits. A call whose reply arrived but failed the
+caller's parse is recorded as `succeeded` and still carries its `retry`
+decision.
+`completion_call_totals` counts all calls, failed calls, omitted summaries,
+and measured `rate_limit_wait_ms`, even after the cap. Regrades retain these
+records and counters for their new judge calls only; their reports do not
+include waits from the source run, and runs without judging criteria report
+no wait. Reused older regrades without counters leave the wait total absent. Older results may omit the new
+fields. These are observations and do not change plan digests. Attempts that
+fail before result commit do not persist these records.
 
 ## Evidence architecture
 
@@ -1193,8 +1306,13 @@ export so a failed capture cannot leave stale native evidence eligible. An
 export failure preserves the completed driver turn; cancellation propagates.
 After quiescence, evidence collection only reads the saved JSON. Normalization
 validates session/version/model identity and retains user text, assistant text,
-reasoning, correlated tool results and errors, and available usage. Driver call
-IDs and ATIF `tool_call_id` / `source_call_id` use OpenCode's unique tool part ID.
+reasoning, correlated tool results and errors, and available usage. ATIF prompt
+tokens include native input, cache read, and cache write; completion tokens
+include native output and reasoning. Raw counters remain in metrics `extra`.
+Missing native cost is omitted; a live turn's `costUsd` is omitted if any finished
+step lacks cost. Explicit zero costs are preserved, without inferring pricing.
+Driver call IDs and ATIF `tool_call_id` / `source_call_id` use OpenCode's unique
+tool part ID.
 Gateway `callID` values are bounded opaque strings and may repeat across
 executions; their original values remain in the restricted export. The live
 stream accepts an unseen tool part after a retried message finishes only when
@@ -1423,10 +1541,12 @@ rendered characters total. Truncation and unavailable evidence are recorded
 explicitly. `judge-evidence.json` records the redacted workspace subset and
 exact projected transcript for audit; it is not an input to a later judge call.
 
-At most four criteria run concurrently, with temperature 0, a 1,024-token
-response limit, and a strict one-criterion JSON schema. Each gets up to three
-attempts with fixed one- and five-second retry waits. Exhaustion records that
-criterion with `passed: null`, a bounded explanation, and an `error` containing
+At most four criteria run concurrently. Each request carries a 1,024-token
+output budget and a strict one-criterion JSON schema, with no temperature;
+the provider may adapt the output budget to the selected model. Each uses the
+shared [host completion retry policy](#host-side-completion-providers) with
+independent retry counts. Exhaustion records that criterion with `passed: null`,
+a bounded explanation, and an `error` containing
 `type` (`parse_error` or `request_error`), `attempts`, and `message`. The final
 unsuccessful attempt determines the error type. Other criteria continue, and
 the run commits its evidence, valid judgments, checks, and safe completion-call
@@ -1435,8 +1555,8 @@ Request diagnostics retain only the final error's message, redacting all
 resolved credentials before truncating to 4,096 characters. They omit stacks,
 causes, and other error properties; non-Error throws use a generic message.
 Custom completion providers must keep messages free of sensitive
-non-credential data such as request/response bodies. Role-player request
-errors remain generic. Standalone `judgeCriteria` callers can supply
+non-credential data such as request/response bodies. The same policy applies
+to role-player request errors. Standalone `judgeCriteria` callers can supply
 `redactionSecrets` in execution options for their custom invoker's diagnostics.
 Parse diagnostics identify invalid JSON or the first schema violation's path
 and category, never raw responses, unknown keys, or received values.
@@ -1645,9 +1765,12 @@ Other important safeguards include:
 - credentials are opaque references in authored data, plans, events, and
   results;
 - command contracts are argv arrays, so shell parsing is opt-in and visible;
-- only bounded, credential-redacted judge request messages are retained as
-  diagnostics; other provider/setup error details and setup-command output are
-  not persisted as ordinary metadata;
+- diagnostic messages retain only bounded, credential-redacted error messages,
+  never stacks, cause chains, raw command output, or rejected model responses;
+  trusted custom providers and adapters must keep error messages free of
+  sensitive non-credential data such as prompt bodies and file contents;
+  credential-resolution failures retain generic execution messages because the
+  complete redaction set is not yet available;
 - judge inputs are derived by allowlist after credential redaction;
 - native source is explicitly marked restricted, excluded from judging and
   scoring, and selected by exact session identity rather than “newest session”;
@@ -1666,11 +1789,26 @@ providers receive benchmark prompts and the evidence needed for their roles.
 
 Every run combines the caller's abort signal with the plan timeout. Fatal
 errors are mapped to stable `ForgeExecutionError` codes and the phase in which
-they occurred. On any failure Forge:
+they occurred. Until all credentials have been resolved, non-abort errors
+handled by the lifecycle catch use the fixed note `Forge failed during <phase>.`,
+including host-thrown `ForgeExecutionError` instances, which retain their own
+code and phase. After resolution, the controller attaches a credential-redacted
+diagnostic of at most 4,096 characters. Any `Error.message` can be retained after
+redaction, or an existing engine-minted diagnostic message; host-added diagnostic
+properties are ignored. Custom adapters and providers must keep their messages
+free of sensitive non-credential data. Diagnostics never include stacks or causes.
+Built-in agent process failures include the exit status without copying stdout
+or stderr.
+Caller cancellation and the plan timeout keep the `aborted` code but have
+distinct diagnostic reasons. The first signal to abort determines that reason,
+even if the other signal fires during cleanup. A new abort during cleanup does
+not replace the fatal error that started it. Caller-provided abort reasons
+are not persisted. On any failure Forge:
 
 1. rolls back an open artifact transaction;
 2. disposes a prepared runtime if it has not already been disposed; and
-3. surfaces an abort-specific error when the combined signal fired.
+3. surfaces an abort-specific error when the combined signal had already fired
+   when the failure was caught.
 
 Cleanup does not rely on an already-aborted execution signal. Runtime disposal
 is idempotent, and the Docker implementation waits for an in-progress quiesce
@@ -1697,6 +1835,7 @@ be committed; failures before that point remain fatal.
 | `@stripe/forge/cli` | CLI runner and injectable composition seam for host-owned wrappers |
 | `@stripe/forge/experiment` | Shared local scheduling, checkpoints, resume, automatic scorecards and their parser/types, verified outcomes, and read-only inspection |
 | `@stripe/forge/experiment/cli` | Extensible shared run/resume command stage and operational option definitions |
+| `@stripe/forge/regrade` | Judge verified saved runs again from their artifacts with a chosen judge, into a separate directory |
 | `@stripe/forge/agents/claude-code` | Claude Code adapter, stream parser, and evidence loader |
 | `@stripe/forge/agents/codex` | Codex adapter, stream parser, and exact-rollout evidence loader |
 | `@stripe/forge/agents/opencode` | Experimental OpenCode Chat Completions adapter, stream parser, and exact-session export loader |

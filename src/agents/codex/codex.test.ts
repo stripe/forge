@@ -177,6 +177,54 @@ describe('Codex adapter', () => {
     );
   });
 
+  it('retains a failed process exit status without copying command output', async () => {
+    const test = fixture({
+      command: () => ({
+        ...result('private stdout', 17),
+        stderr: 'private stderr',
+      }),
+    });
+    const session = await test.adapter.openSession(test.sessionContext);
+    await assert.rejects(
+      session.send('Run the task', { signal: test.sessionContext.signal }),
+      {
+        message:
+          'Codex exited with status 17 without a successful completed turn.',
+      },
+    );
+  });
+
+  it('passes the selected model for metadata advisories on initial and resumed turns', async () => {
+    const test = fixture({
+      command: ({ scope }) => {
+        if (scope === 'uncredentialed')
+          return result(`codex-cli ${FORGE_CODEX_VERSION}\n`);
+        const events = completed().split('\n');
+        events.splice(
+          1,
+          0,
+          JSON.stringify({
+            type: 'item.completed',
+            item: {
+              id: 'item_0',
+              type: 'error',
+              message: `Model metadata for \`${selection.model}\` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.`,
+            },
+          }),
+        );
+        return result(events.join('\n'));
+      },
+    });
+    const session = await test.adapter.openSession(test.sessionContext);
+    for (const message of ['First', 'Second']) {
+      const turn = await session.send(message, {
+        signal: test.sessionContext.signal,
+      });
+      assert.equal(turn.text, 'Done');
+      assert.equal(turn.sessionId, SESSION_ID);
+    }
+  });
+
   it('applies hook policy and refreshed native plugin settings on initial and resumed turns', async () => {
     for (const hookTrust of ['native', 'automation'] as const) {
       const test = fixture({ hookTrust });

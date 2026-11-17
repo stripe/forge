@@ -7,6 +7,7 @@ import {
   parseNormalizedTrajectory,
   serializeAtifTrajectory,
 } from '../atif/index.ts';
+import type { CompletionRetryOptions } from '../completionRetry.ts';
 import type {
   AgentAdapter,
   AgentEvidenceIdentity,
@@ -108,6 +109,8 @@ import {
   type SetupArtifactV1,
   type WorkspaceEvidenceV1,
 } from '../results/index.ts';
+import type { CompletionCallTotalsV1 } from '../results/types.ts';
+import { boundedErrorMessage } from '../security/errorMessage.ts';
 import {
   assertNoSecrets,
   assertNoSecretsInJsonValue,
@@ -139,6 +142,8 @@ import {
   prepareCompletionRuntime,
 } from './completionRuntime.ts';
 import {
+  createExecutionErrorWithDiagnostic,
+  executionDiagnostic,
   executionError,
   ForgeExecutionError,
   type ForgeExecutionErrorCode,
@@ -167,6 +172,11 @@ interface ExecuteEvalTestHooks {
     failedAttempt: number,
     signal: AbortSignal,
   ) => Promise<void>;
+  /** Deterministic clock, jitter, and sleep for Ava and judge retries. */
+  readonly completionRetry?: Pick<
+    CompletionRetryOptions,
+    'now' | 'random' | 'sleep'
+  >;
   /** Injects first-party test actions without exposing a host action registry. */
   readonly setupExecutor?: SetupExecutor;
 }
@@ -313,6 +323,12 @@ export async function executeEvalWithTestHooks(
   const timeoutSignal = AbortSignal.timeout(input.plan.limits.run_timeout_ms);
   const signal = AbortSignal.any([externalSignal, timeoutSignal]);
   const now = input.now ?? (() => new Date());
+  const retryOptions = {
+    ...hooks.completionRetry,
+    deadline:
+      (hooks.completionRetry?.now ?? Date.now)() +
+      input.plan.limits.run_timeout_ms,
+  };
   const startedAt = now();
   const events = createRunEventEmitter(
     input.composition.observer ? [input.composition.observer] : [],
@@ -327,6 +343,7 @@ export async function executeEvalWithTestHooks(
       phase = name;
       return operation();
     });
+  let diagnosticSecrets: readonly string[] | undefined;
 
   try {
     const preflight = await step('preflight', async () => {
@@ -367,6 +384,8 @@ export async function executeEvalWithTestHooks(
       ...credentialValues(environment),
       ...completions.secrets,
     ]);
+
+    diagnosticSecrets = secrets;
 
     prepared = await step('runtime_prepare', async () => {
       throwIfAborted(signal, phase);
@@ -430,6 +449,7 @@ export async function executeEvalWithTestHooks(
         completions,
         signal,
         hooks.waitBeforeCompletionRetry,
+        retryOptions,
       );
     });
 
@@ -573,12 +593,20 @@ export async function executeEvalWithTestHooks(
               : { workspaceText: safeWorkspaceText }),
             signal,
           },
-          async (request) => {
-            return (await completions.invoke('judge', request, request.signal))
-              .content;
+          async (request, attempt) => {
+            return (
+              await completions.invoke(
+                'judge',
+                request,
+                request.signal,
+                attempt,
+              )
+            ).content;
           },
           {
+            ...retryOptions,
             redactionSecrets: secrets,
+            onRetryDecision: completions.recordRetryDecision,
             validateRequest: (request) =>
               assertJudgePromptWillRemainUnchanged(request, secrets),
             ...(hooks.waitBeforeCompletionRetry === undefined
@@ -653,6 +681,7 @@ export async function executeEvalWithTestHooks(
         runtime: sealed,
         interaction,
         completionCalls: completions.calls,
+        completionCallTotals: completions.totals,
         evidence: evaluated.redacted.evidence,
         redactionCount: evaluated.redacted.replacements,
         evaluation: evaluated.evaluation,
@@ -705,6 +734,7 @@ export async function executeEvalWithTestHooks(
       runtime: sealed,
       interaction,
       completionCalls: completions.calls,
+      completionCallTotals: completions.totals,
       evidence: evaluated.redacted.evidence,
       redactionCount: evaluated.redacted.replacements,
       evaluation: evaluated.evaluation,
@@ -729,21 +759,35 @@ export async function executeEvalWithTestHooks(
       result: committedResult,
     };
   } catch (error) {
+    // Cleanup may outlast the timeout; retain the failure which started it.
+    const aborted = signal.aborted;
+    const timedOut =
+      aborted &&
+      timeoutSignal.aborted &&
+      signal.reason === timeoutSignal.reason;
     await transaction?.rollback().catch(() => undefined);
     if (prepared && !runtimeDisposed) {
       await prepared.dispose().catch(() => undefined);
     }
-    if (signal.aborted) {
-      throw new ForgeExecutionError(
+    if (aborted) {
+      throw createExecutionErrorWithDiagnostic(
         'aborted',
         phase,
-        'The Forge run was aborted.',
+        timedOut
+          ? `The Forge run timed out after ${input.plan.limits.run_timeout_ms}ms.`
+          : 'The Forge run was cancelled by the caller.',
         {
           cause: signal.reason,
+          diagnostic: {
+            reason: timedOut ? 'timeout' : 'cancelled',
+            message: timedOut
+              ? `Run timeout of ${input.plan.limits.run_timeout_ms}ms exceeded.`
+              : 'Caller cancellation stopped the run.',
+          },
         },
       );
     }
-    throw mapExecutionError(error, phase);
+    throw mapExecutionError(error, phase, diagnosticSecrets);
   }
 }
 
@@ -762,6 +806,7 @@ async function executeInteraction(
   completions: PreparedCompletionRuntime,
   signal: AbortSignal,
   waitBeforeCompletionRetry: ExecuteEvalTestHooks['waitBeforeCompletionRetry'],
+  retryOptions: CompletionRetryOptions,
 ): Promise<ExecutedInteraction> {
   let lastTurnSessionId: string | undefined;
   const trackedSession: AgentSession = Object.freeze({
@@ -843,13 +888,19 @@ async function executeInteraction(
         : { initialPrompt: plan.interaction.initial_prompt }),
       signal,
     },
-    (request) => completions.invoke('role_player', request, signal),
-    waitBeforeCompletionRetry === undefined
-      ? {}
-      : {
-          waitBeforeRetry: (attempt, retrySignal) =>
-            waitBeforeCompletionRetry('role_player', attempt, retrySignal),
-        },
+    (request, attempt) =>
+      completions.invoke('role_player', request, signal, attempt),
+    {
+      ...retryOptions,
+      redactionSecrets: completions.secrets,
+      onRetryDecision: completions.recordRetryDecision,
+      ...(waitBeforeCompletionRetry === undefined
+        ? {}
+        : {
+            waitBeforeRetry: (attempt: number, retrySignal: AbortSignal) =>
+              waitBeforeCompletionRetry('role_player', attempt, retrySignal),
+          }),
+    },
   );
   const conversation = await runConversation({
     session: trackedSession,
@@ -958,12 +1009,14 @@ function rolePlayerErrorRecord(error: {
   readonly errorType: 'parse_error' | 'request_error';
   readonly attempts: number;
   readonly explanation: string;
+  readonly message?: string;
 }): RolePlayerErrorV1 {
   return Object.freeze({
     status: error.status,
     error_type: error.errorType,
     attempts: error.attempts,
     explanation: error.explanation,
+    ...(error.message === undefined ? {} : { message: error.message }),
   });
 }
 
@@ -1904,6 +1957,7 @@ function buildResult(input: {
   runtime: SealedRuntime;
   interaction: ExecutedInteraction;
   completionCalls: readonly CompletionCallSummaryV1[];
+  completionCallTotals: CompletionCallTotalsV1;
   evidence: NormalizedTrajectory;
   redactionCount: number;
   evaluation: EvaluationResultV1;
@@ -1948,6 +2002,7 @@ function buildResult(input: {
       cost_usd: input.interaction.totalCostUsd,
     },
     completion_calls: input.completionCalls.map((call) => ({ ...call })),
+    completion_call_totals: input.completionCallTotals,
     interaction: {
       mode: input.input.plan.interaction.mode,
       turn_count: input.interaction.turns.length,
@@ -2092,12 +2147,45 @@ const EXECUTION_ERROR_CODE_BY_PHASE: Readonly<
 function mapExecutionError(
   error: unknown,
   phase: RunPhase,
+  secrets: readonly string[] | undefined,
 ): ForgeExecutionError {
-  if (error instanceof ForgeExecutionError) return error;
-  return executionError(
+  if (error instanceof ForgeExecutionError) {
+    const message = `Forge failed during ${error.phase}.`;
+    const diagnostic = executionDiagnostic(error);
+    return createExecutionErrorWithDiagnostic(
+      error.code,
+      error.phase,
+      secrets === undefined ? message : error.message,
+      {
+        cause: error.cause,
+        diagnostic: {
+          reason: diagnostic?.reason ?? 'failure',
+          message:
+            secrets === undefined
+              ? message
+              : boundedErrorMessage(
+                  new Error(diagnostic?.message ?? error.message),
+                  'Forge execution failed.',
+                  secrets,
+                ),
+        },
+      },
+    );
+  }
+  const message = `Forge failed during ${phase}.`;
+  return createExecutionErrorWithDiagnostic(
     EXECUTION_ERROR_CODE_BY_PHASE[phase],
     phase,
-    `Forge failed during ${phase}.`,
-    error,
+    message,
+    {
+      cause: error,
+      diagnostic: {
+        reason: 'failure',
+        message:
+          secrets === undefined
+            ? message
+            : boundedErrorMessage(error, message, secrets),
+      },
+    },
   );
 }

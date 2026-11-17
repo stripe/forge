@@ -8,6 +8,7 @@ import type {
   CompletionStopReason,
   StrictCompletionResponseSchema,
 } from '../../contracts/completion.ts';
+import type { CompletionTransportObservation } from '../../contracts/completionObservation.ts';
 import {
   type CredentialReference,
   credentialReference,
@@ -15,6 +16,7 @@ import {
 import { isSafeMetadata, isSafeSimpleIdentifier } from '../../model/paths.ts';
 import type { ModelRefV1 } from '../../model/types.ts';
 import { FORGE_VERSION } from '../../version.ts';
+import { observeCompletionFailure } from '../transportObservation.ts';
 
 export const ANTHROPIC_MESSAGES_API_VERSION = '2023-06-01' as const;
 export const ANTHROPIC_STRUCTURED_OUTPUT_FORMAT = 'json_schema' as const;
@@ -29,11 +31,14 @@ export const ANTHROPIC_API_KEY_CREDENTIAL = 'apiKey' as const;
 export const ANTHROPIC_AUTH_TOKEN_CREDENTIAL = 'authToken' as const;
 
 const MAX_BASE_URL_BYTES = 4_096;
+/** Thinking tokens share the output budget with answer text. */
+const ALWAYS_THINKING_MIN_MAX_TOKENS = 16_000;
 const MAX_SCHEMA_DEPTH = 100;
 const MAX_SCHEMA_NODES = 100_000;
 const SCHEMA_NAME = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 const CLAUDE_MODEL_VERSION =
   /(?:^|[./-])claude-(?:haiku|sonnet|opus)-(\d+)(?:[-.](\d{1,2}))?(?=$|[-./])/;
+const CLAUDE_FABLE_MODEL = /(?:^|[./-])claude-fable(?=$|[-./])/;
 const ANTHROPIC_UNSUPPORTED_SCHEMA_KEYWORDS = new Set([
   'minimum',
   'maximum',
@@ -67,6 +72,7 @@ export type AnthropicCompletionErrorCode =
   | 'aborted'
   | 'http_error'
   | 'invalid_credentials'
+  | 'invalid_output'
   | 'invalid_request'
   | 'invalid_response'
   | 'response_too_large'
@@ -78,19 +84,35 @@ export class AnthropicCompletionError extends Error {
   constructor(
     readonly code: AnthropicCompletionErrorCode,
     message: string,
+    readonly observation?: CompletionTransportObservation,
   ) {
     super(message);
     this.name = 'AnthropicCompletionError';
   }
 }
 
-/** Anthropic structured outputs require Claude 4.5 or newer. */
+/** Forge supports structured outputs for Claude Haiku, Sonnet, and Opus 4.5+. */
 export function supportsAnthropicStructuredOutputModel(model: string): boolean {
+  return claudeModelCapabilities(model).structuredOutput;
+}
+
+function claudeModelCapabilities(model: string): {
+  structuredOutput: boolean;
+  alwaysThinks: boolean;
+} {
   const version = CLAUDE_MODEL_VERSION.exec(model);
-  if (!version) return false;
+  if (!version) {
+    return {
+      structuredOutput: false,
+      alwaysThinks: false,
+    };
+  }
   const major = Number(version[1]);
   const minor = Number(version[2] ?? 0);
-  return major > 4 || (major === 4 && minor >= 5);
+  return {
+    structuredOutput: major > 4 || (major === 4 && minor >= 5),
+    alwaysThinks: major >= 5,
+  };
 }
 
 /** Native Node.js fetch-based Messages provider with no ambient credential reads. */
@@ -187,10 +209,15 @@ export function createAnthropicCompletionProvider(
         throw transportError(request.signal, timeoutSignal);
       }
       if (!response.ok) {
-        await response.body?.cancel().catch(() => undefined);
+        const observation = await observeCompletionFailure(
+          response,
+          'anthropic',
+          signal,
+        );
         throw new AnthropicCompletionError(
           'http_error',
           `Anthropic completion request failed with HTTP ${response.status}.`,
+          observation,
         );
       }
 
@@ -292,6 +319,12 @@ function assertModel(model: ModelRefV1, providerId: string): void {
     throw new AnthropicCompletionError(
       'invalid_request',
       'Anthropic completion model does not match this provider.',
+    );
+  }
+  if (CLAUDE_FABLE_MODEL.test(model.model)) {
+    throw new AnthropicCompletionError(
+      'invalid_request',
+      'Claude Fable is not supported yet as the judge or Ava model.',
     );
   }
   if (!supportsAnthropicStructuredOutputModel(model.model)) {
@@ -456,9 +489,14 @@ function resolveCredential(
 
 function serializeRequest(request: CompletionRequest): string {
   try {
+    const capabilities = claudeModelCapabilities(request.model.model);
+    const requestedMaxTokens =
+      request.maxTokens ?? ANTHROPIC_DEFAULT_MAX_TOKENS;
     const serialized = JSON.stringify({
       model: request.model.model,
-      max_tokens: request.maxTokens ?? ANTHROPIC_DEFAULT_MAX_TOKENS,
+      max_tokens: capabilities.alwaysThinks
+        ? Math.max(requestedMaxTokens, ALWAYS_THINKING_MIN_MAX_TOKENS)
+        : requestedMaxTokens,
       messages: request.messages,
       ...(request.systemPrompt === undefined
         ? {}
@@ -596,6 +634,12 @@ function parseResponse(raw: string, structured: boolean): CompletionResponse {
   const text: string[] = [];
   for (const block of value.content) {
     if (
+      isRecord(block) &&
+      (block.type === 'thinking' || block.type === 'redacted_thinking')
+    ) {
+      continue;
+    }
+    if (
       !isRecord(block) ||
       block.type !== 'text' ||
       typeof block.text !== 'string'
@@ -604,14 +648,8 @@ function parseResponse(raw: string, structured: boolean): CompletionResponse {
     }
     text.push(block.text);
   }
+  if (text.length === 0) throw invalidResponse();
   const content = text.join('');
-  if (structured) {
-    try {
-      JSON.parse(content);
-    } catch {
-      throw invalidResponse();
-    }
-  }
   const usage = value.usage;
   if (!isRecord(usage)) throw invalidResponse();
   const input = nonnegativeInteger(usage.input_tokens);
@@ -634,6 +672,16 @@ function parseResponse(raw: string, structured: boolean): CompletionResponse {
   if (stopReason === undefined) throw invalidResponse();
   const costUsd = optionalCost(usage.cost_usd);
   if (costUsd === null) throw invalidResponse();
+  if (structured) {
+    try {
+      JSON.parse(content);
+    } catch {
+      throw new AnthropicCompletionError(
+        'invalid_output',
+        'Anthropic completion returned malformed structured output.',
+      );
+    }
+  }
   return Object.freeze({
     content,
     stopReason,

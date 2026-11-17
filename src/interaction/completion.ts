@@ -1,3 +1,4 @@
+import type { CompletionAttemptContext } from '../completionRetry.ts';
 import type {
   CompletionMessage,
   CompletionResponse,
@@ -18,7 +19,6 @@ export type InteractionHistoryMessage = CompletionMessage & {
 export interface InteractionCompletionRequest {
   readonly systemPrompt: string;
   readonly messages: readonly InteractionHistoryMessage[];
-  readonly temperature: number;
   readonly maxTokens: number;
   readonly responseSchema: StrictCompletionResponseSchema;
   readonly signal: AbortSignal;
@@ -26,4 +26,5 @@ export interface InteractionCompletionRequest {
 
 export type InteractionCompletionInvoker = (
   request: InteractionCompletionRequest,
+  attempt?: CompletionAttemptContext,
 ) => Promise<CompletionResponse>;

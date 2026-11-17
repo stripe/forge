@@ -116,6 +116,54 @@ describe('experiment run scorecards', () => {
     }
   });
 
+  it('allows only phase diagnostics on errored report rows', () => {
+    const errored = row(0);
+    Object.assign(errored, {
+      state: 'errored',
+      error_code: 'agent_failed',
+      diagnostic: { phase: 'interaction' },
+      evaluation: null,
+      result_path: null,
+    });
+    const report = build([errored]);
+    assert.deepEqual(parseExperimentRunReport(report).runs[0]!.diagnostic, {
+      phase: 'interaction',
+    });
+    for (const diagnostic of [
+      { phase: 'unknown' },
+      { phase: 'interaction', reason: 'failure' },
+      { phase: 'interaction', message: 'Provider text' },
+    ]) {
+      assert.throws(() =>
+        parseExperimentRunReport({
+          ...report,
+          runs: [{ ...report.runs[0]!, diagnostic }],
+        }),
+      );
+    }
+    for (const state of ['pending', 'completed'] as const) {
+      const run = row(0);
+      if (state === 'pending') {
+        Object.assign(run, {
+          state,
+          run_id: null,
+          attempt_count: 0,
+          evaluation: null,
+          result_path: null,
+        });
+      }
+      const valid = build([run]);
+      assert.throws(
+        () =>
+          parseExperimentRunReport({
+            ...valid,
+            runs: [{ ...valid.runs[0]!, diagnostic: { phase: 'interaction' } }],
+          }),
+        /Run identity, state and result metadata disagree/,
+      );
+    }
+  });
+
   it('retains model profiles in checkpoints and report rows and separates their score groups', () => {
     const runs = [row(0), row(1)];
     runs[0]!.selection.agent = {
@@ -151,6 +199,45 @@ describe('experiment run scorecards', () => {
     const invalid = structuredClone(report);
     invalid.cases[0]!.agent.model_profile!.limit.output = 0;
     assert.throws(() => parseExperimentRunReport(invalid));
+  });
+
+  it('sums rate-limit time from available runs and accepts older reports without it', () => {
+    const legacy = build([row(0)]);
+    assert.equal(
+      parseExperimentRunReport(legacy).summary.rate_limit_wait_ms,
+      undefined,
+    );
+    const runs = [row(0), row(1)];
+    runs[0]!.rate_limit_wait_ms = 60000;
+    runs[1]!.rate_limit_wait_ms = 23000;
+    const report = build(runs);
+    assert.equal(report.summary.rate_limit_wait_ms, 83000);
+    assert.equal(report.summary.rate_limit_wait_runs, 2);
+    // A run without a measured wait stays visible as missing coverage rather
+    // than as a zero.
+    const partial = build([...runs, row(2)]);
+    assert.equal(partial.summary.rate_limit_wait_ms, 83000);
+    assert.equal(partial.summary.rate_limit_wait_runs, 2);
+    assert.equal(partial.summary.selections, 3);
+    assert.throws(() =>
+      parseExperimentRunReport({
+        ...partial,
+        summary: { ...partial.summary, rate_limit_wait_runs: 3 },
+      }),
+    );
+    assert.equal(
+      report.cases.reduce(
+        (total, group) => total + (group.rate_limit_wait_ms ?? 0),
+        0,
+      ),
+      83000,
+    );
+    assert.throws(() =>
+      parseExperimentRunReport({
+        ...report,
+        summary: { ...report.summary, rate_limit_wait_ms: 1 },
+      }),
+    );
   });
 
   it('keeps Codex hook policies in report coordinates and separates their score groups', () => {
@@ -1089,12 +1176,24 @@ describe('experiment run scorecards', () => {
         value.runs[0]!.run_id = '../unsafe';
         value.runs[0]!.result_path = 'runs/../unsafe/result.json';
       },
+      (value: typeof report) => {
+        Object.assign(value.runs[0]!, { regrade_path: '../other.json' });
+      },
+      (value: typeof report) => {
+        Object.assign(value, { result_root: '' });
+      },
     ]) {
       const changed = structuredClone(report);
       mutate(changed);
       assert.throws(() => parseExperimentRunReport(changed));
     }
     assert.deepEqual(parseExperimentRunReport(report), report);
+    const regraded = structuredClone(report);
+    Object.assign(regraded, { result_root: '/source/experiment' });
+    Object.assign(regraded.runs[0]!, {
+      regrade_path: `runs/${regraded.runs[0]!.run_id}.json`,
+    });
+    assert.deepEqual(parseExperimentRunReport(regraded), regraded);
     const duplicate = build([row(0), row(1)]);
     duplicate.runs[1]!.run_id = duplicate.runs[0]!.run_id;
     duplicate.runs[1]!.result_path = duplicate.runs[0]!.result_path;
@@ -1347,6 +1446,8 @@ describe('experiment run scorecards', () => {
     fixture.options.plans = Array.from({ length: 4 }, (_, repetition) => {
       const repeated = structuredClone(plan);
       repeated.selection.repetition = repetition;
+      // The unwaited fallback schedule needs more than the default test budget.
+      repeated.limits.run_timeout_ms = 30 * 60 * 1000;
       return defaultForgeEngine.parseResolvedRunPlan(repeated);
     });
     const requirements = {
@@ -1369,7 +1470,7 @@ describe('experiment run scorecards', () => {
       const provider = createScriptedCompletionProvider({
         id: 'scripted',
         requirements,
-        responses: Array.from({ length: 9 }, () => (request) => {
+        responses: Array.from({ length: 12 }, () => (request) => {
           if (repetition === 2)
             throw new Error('Service unavailable for scripted-token');
           if (
@@ -1450,7 +1551,7 @@ describe('experiment run scorecards', () => {
     assert.equal(stored.result.evaluation.status, 'judge_error');
     assert.deepEqual(stored.result.evaluation.judging_criteria[0]!.error, {
       type: 'request_error',
-      attempts: 3,
+      attempts: 4,
       message: 'Service unavailable for [REDACTED]',
     });
     const malformed = await defaultForgeEngine.verifyCompletedRun(
@@ -1462,7 +1563,7 @@ describe('experiment run scorecards', () => {
       message:
         'Judge response did not match the required schema at response.results (invalid_type).',
     });
-    assert.equal(stored.result.completion_calls.length, 9);
+    assert.equal(stored.result.completion_calls.length, 12);
     assert.ok(
       stored.result.completion_calls.every((call) => call.status === 'failed'),
     );

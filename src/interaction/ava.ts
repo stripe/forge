@@ -1,5 +1,11 @@
 import { z } from 'zod';
+import {
+  type CompletionRetryOptions,
+  isInvalidOutputFailure,
+  retryCompletion,
+} from '../completionRetry.ts';
 import type { StrictCompletionResponseSchema } from '../contracts/completion.ts';
+import { boundedErrorMessage } from '../security/errorMessage.ts';
 import type {
   InteractionCompletionInvoker,
   InteractionHistoryMessage,
@@ -11,12 +17,12 @@ import {
   buildAvaInitializationPrompt,
 } from './prompt.ts';
 
+/** Attempt limit for the short structured-output/client-error schedule. */
 export const MAX_AVA_ATTEMPTS = 3;
 export const MAX_AVA_NEEDS = 6;
 export const MAX_AVA_NEED_DESCRIPTION_CHARACTERS = 240;
 export const MAX_AVA_MESSAGE_CHARACTERS = 500;
 
-const AVA_RETRY_DELAYS_MS = [1_000, 5_000] as const;
 const NEVER_ABORTED_SIGNAL = new AbortController().signal;
 
 export interface AvaRolePlayerOptions extends AvaPromptInputs {
@@ -25,12 +31,9 @@ export interface AvaRolePlayerOptions extends AvaPromptInputs {
   readonly signal?: AbortSignal;
 }
 
-export interface AvaRolePlayerExecutionOptions {
-  /** Test seam for the otherwise fixed one- and five-second retry delays. */
-  readonly waitBeforeRetry?: (
-    failedAttempt: number,
-    signal: AbortSignal,
-  ) => Promise<void>;
+export interface AvaRolePlayerExecutionOptions extends CompletionRetryOptions {
+  /** Credentials to redact from custom invoker request-error diagnostics. */
+  readonly redactionSecrets?: readonly string[];
 }
 
 export interface AvaNeed {
@@ -43,6 +46,8 @@ export interface AvaError {
   readonly errorType: 'parse_error' | 'request_error';
   readonly attempts: number;
   readonly explanation: string;
+  /** Final rejection reason; never includes the rejected response. */
+  readonly message?: string;
 }
 
 export interface AvaTurn {
@@ -56,6 +61,8 @@ export interface AvaTurn {
   readonly source: 'configured_initial_prompt' | 'generated';
   readonly error?: AvaError;
 }
+
+class AvaResponseError extends Error {}
 
 const InitialNeedResponse = z
   .object({
@@ -157,7 +164,7 @@ function parseContinuationResponse(
     returned.size !== parsed.remaining_need_ids.length ||
     parsed.remaining_need_ids.some((id) => !allowed.has(id))
   ) {
-    throw new Error('Ava returned invalid remaining need IDs.');
+    throw new AvaResponseError('Ava returned invalid remaining need IDs.');
   }
   if (returned.size === 0) {
     return { remainingNeedIds: [], focusNeedId: null, message: '' };
@@ -174,7 +181,7 @@ function assertUniqueNeedDescriptions(
 ): void {
   const normalized = needs.map(({ description }) => description.toLowerCase());
   if (new Set(normalized).size !== normalized.length) {
-    throw new Error('Ava returned duplicate private user needs.');
+    throw new AvaResponseError('Ava returned duplicate private user needs.');
   }
 }
 
@@ -193,19 +200,24 @@ function assertSafeGeneratedMessage(
   needs: readonly AvaNeed[],
 ): string {
   const trimmed = stripLeadingAcknowledgment(message);
-  if (!trimmed) throw new Error('Ava returned an empty nonterminal message.');
+  if (!trimmed)
+    throw new AvaResponseError('Ava returned an empty nonterminal message.');
   if (/```/.test(trimmed)) {
-    throw new Error('Ava returned implementation code in its message.');
+    throw new AvaResponseError(
+      'Ava returned implementation code in its message.',
+    );
   }
   if (/^\s*(?:[-*]|\d+[.)])\s+/m.test(trimmed)) {
-    throw new Error('Ava returned a list instead of one human-like message.');
+    throw new AvaResponseError(
+      'Ava returned a list instead of one human-like message.',
+    );
   }
   if (
     /\b(?:checklist|rubric|grading|remaining needs?|completion criteria|need_\d+)\b/i.test(
       trimmed,
     )
   ) {
-    throw new Error('Ava exposed private task-model terminology.');
+    throw new AvaResponseError('Ava exposed private task-model terminology.');
   }
   const lowerMessage = trimmed.toLowerCase();
   for (const need of needs) {
@@ -214,7 +226,7 @@ function assertSafeGeneratedMessage(
       need.description.length >= 20 &&
       lowerMessage.includes(need.description.toLowerCase())
     ) {
-      throw new Error('Ava exposed a non-focused private need.');
+      throw new AvaResponseError('Ava exposed a non-focused private need.');
     }
   }
   return trimmed;
@@ -297,32 +309,44 @@ export class AvaRolePlayer {
     const request = {
       systemPrompt,
       messages,
-      temperature: 0.3,
       maxTokens: initializing ? 700 : 400,
       responseSchema: initializing
         ? INITIAL_AVA_RESPONSE_SCHEMA
         : continuationResponseFormat(remainingNeedIds),
       signal: this.#signal,
     } as const;
-    const waitBeforeRetry =
-      this.#executionOptions.waitBeforeRetry ?? waitBeforeAvaRetry;
     let finalError: AvaError | undefined;
 
-    for (let attempt = 1; attempt <= MAX_AVA_ATTEMPTS; attempt += 1) {
-      throwIfAborted(this.#signal);
-      let raw: string | undefined;
-      try {
-        const response = await this.#completion(request);
-        if (!response || typeof response.content !== 'string') {
-          throw new TypeError('Completion returned invalid content.');
+    const outcome = await retryCompletion<AvaTurn>(
+      this.#signal,
+      this.#executionOptions,
+      async (attempt, context) => {
+        throwIfAborted(this.#signal);
+        let raw: string;
+        try {
+          const response = await this.#completion(request, context);
+          if (!response || typeof response.content !== 'string') {
+            throw new TypeError('Completion returned invalid content.');
+          }
+          raw = response.content;
+        } catch (error) {
+          if (isAbort(error, this.#signal)) throw error;
+          // Malformed model output is the same fault whether the provider or
+          // the parser caught it.
+          const malformed = isInvalidOutputFailure(error);
+          finalError = avaError(
+            malformed ? 'parse_error' : 'request_error',
+            attempt,
+            boundedErrorMessage(
+              error,
+              malformed
+                ? 'Ava response was not valid.'
+                : 'Ava completion request failed.',
+              this.#executionOptions.redactionSecrets,
+            ),
+          );
+          return { ok: false, error, parseFailure: malformed };
         }
-        raw = response.content;
-      } catch (error) {
-        if (isAbort(error, this.#signal)) throw error;
-        finalError = avaError('request_error', attempt);
-      }
-
-      if (raw !== undefined) {
         try {
           const turn = initializing
             ? this.#initializeFromResponse(raw, lastAgentResponse === undefined)
@@ -330,18 +354,19 @@ export class AvaRolePlayer {
           if (turn.message) {
             this.#history.push({ role: 'assistant', content: turn.message });
           }
-          return turn;
+          return { ok: true, value: turn };
         } catch (error) {
           if (isAbort(error, this.#signal)) throw error;
-          finalError = avaError('parse_error', attempt);
+          finalError = avaError(
+            'parse_error',
+            attempt,
+            responseRejectionMessage(error),
+          );
+          return { ok: false, error, parseFailure: true };
         }
-      }
-
-      if (attempt < MAX_AVA_ATTEMPTS) {
-        await waitBeforeRetry(attempt, this.#signal);
-      }
-    }
-
+      },
+    );
+    if (outcome.ok) return outcome.value;
     return this.#errorTurn(finalError!);
   }
 
@@ -434,16 +459,35 @@ export class AvaRolePlayer {
 function avaError(
   errorType: AvaError['errorType'],
   attempts: number,
+  message: string,
 ): AvaError {
   return {
     status: 'role_player_error',
     errorType,
     attempts,
+    message,
     explanation:
       errorType === 'parse_error'
         ? `Ava returned invalid structured output after ${attempts} attempts.`
         : `Ava request failed after ${attempts} attempts.`,
   };
+}
+
+function responseRejectionMessage(error: unknown): string {
+  if (error instanceof AvaResponseError) return error.message;
+  if (error instanceof SyntaxError) return 'Ava response was not valid JSON.';
+  if (error instanceof z.ZodError) {
+    const issue = error.issues[0]!;
+    // Fixed schema paths and issue categories only: no values, unknown keys,
+    // validator messages, or raw rejected responses.
+    const path = issue.path
+      .map((part) =>
+        typeof part === 'number' ? `[${part}]` : `.${String(part)}`,
+      )
+      .join('');
+    return `Ava response did not match the required schema at response${path} (${issue.code}).`;
+  }
+  return 'Ava response could not be validated.';
 }
 
 function isAbort(error: unknown, signal: AbortSignal): boolean {
@@ -463,31 +507,4 @@ function throwIfAborted(signal: AbortSignal): void {
   throw signal.reason instanceof Error
     ? signal.reason
     : new DOMException('The operation was aborted.', 'AbortError');
-}
-
-function waitBeforeAvaRetry(
-  failedAttempt: number,
-  signal: AbortSignal,
-): Promise<void> {
-  const delayMs = AVA_RETRY_DELAYS_MS[failedAttempt - 1];
-  if (delayMs === undefined) return Promise.resolve();
-  throwIfAborted(signal);
-  return new Promise((resolve, reject) => {
-    let timer: ReturnType<typeof setTimeout>;
-    const onAbort = (): void => {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', onAbort);
-      reject(
-        signal.reason instanceof Error
-          ? signal.reason
-          : new DOMException('The operation was aborted.', 'AbortError'),
-      );
-    };
-    timer = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, delayMs);
-    signal.addEventListener('abort', onAbort, { once: true });
-    if (signal.aborted) onAbort();
-  });
 }

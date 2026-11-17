@@ -979,12 +979,15 @@ describe('unified live end-to-end suite', () => {
       name: 'illegal backtick escapes',
       content:
         '{"results":[{"index":0,"passed":true,"explanation":"Missing \\`cancel_url\\`."}]}',
-      error: /invalid response/,
+      error: {
+        code: 'invalid_output',
+        message: /live JSON escape check returned malformed structured output/,
+      },
     },
     {
       name: 'whitespace explanation',
       content: '{"results":[{"index":0,"passed":true,"explanation":"   "}]}',
-      error: /valid completed judgment/,
+      error: { message: /valid completed judgment/ },
     },
   ]) {
     it(`checks the native judge schema and local parser for ${fixture.name} without exposing the reply`, async () => {
@@ -993,6 +996,7 @@ describe('unified live end-to-end suite', () => {
         credential: 'live.completion-credential',
         async fetch(_input, init) {
           const request = JSON.parse(String(init?.body));
+          assert.equal(Object.hasOwn(request, 'temperature'), false);
           assert.equal(request.output_config.format.type, 'json_schema');
           assert.equal(
             request.output_config.format.schema.properties.results.items
@@ -1019,6 +1023,7 @@ describe('unified live end-to-end suite', () => {
           context: forge.CompletionProviderCallContext,
         ) {
           assert.equal(request.purpose, 'judge');
+          assert.equal(Object.hasOwn(request, 'temperature'), false);
           assert.equal(
             request.responseSchema,
             forge.CRITERION_JUDGMENT_RESPONSE_SCHEMA,
@@ -1039,9 +1044,21 @@ describe('unified live end-to-end suite', () => {
           },
         },
       });
-      if (fixture.error !== undefined)
-        await assert.rejects(pending, fixture.error);
-      else
+      if (fixture.error !== undefined) {
+        await assert.rejects(pending, (error: unknown) => {
+          assert.ok(error instanceof Error);
+          assert.match(error.message, fixture.error.message);
+          if ('code' in fixture.error) {
+            assert.ok('code' in error);
+            assert.equal(error.code, fixture.error.code);
+          }
+          assert.doesNotMatch(
+            `${String(error)} ${JSON.stringify(error)}`,
+            /cancel_url|synthetic-private-key/,
+          );
+          return true;
+        });
+      } else
         assert.deepEqual(await pending, {
           verified: true,
           valid_json: true,
