@@ -228,6 +228,8 @@ export interface AgentAdapter {
   readonly version: string;
   /** Optional configuration distinctions snapshotted during pure preflight. */
   readonly metadata?: AgentAdapterMetadata;
+  /** Optional pure override for adapters whose routing depends on the selection. */
+  metadataForSelection?(selection: AgentSelectionV1): AgentAdapterMetadata;
   /** Native realization for the public `forge/plugin` action, when supported. */
   readonly pluginInstaller?: AgentPluginInstaller;
   /** Pure declaration used before credentials resolve or a runtime allocates. */

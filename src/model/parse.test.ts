@@ -201,7 +201,7 @@ describe('public benchmark parsing', () => {
       /unique/,
     );
   });
-  it('treats the OpenCode endpoint name as agent identity and rejects it elsewhere', () => {
+  it('treats Codex and OpenCode endpoint names as identity and rejects them elsewhere', () => {
     const config = parseExperimentConfig(
       parseExperimentConfigYaml(experimentConfigYaml()),
     );
@@ -241,7 +241,27 @@ describe('public benchmark parsing', () => {
     );
     for (const endpoint of ['', 'Open', 'a-b', 'https://x.example', '1a'])
       assert.throws(() => parse({ ...agent, endpoint }), BenchmarkModelError);
-    for (const adapter of ['claude-code', 'codex'])
+    const codex = {
+      adapter: 'codex',
+      provider: 'openai',
+      model: 'openai/gpt-6.2-sol',
+    };
+    assert.deepEqual(
+      getMatrixGroups(parse(codex, { ...codex, endpoint: 'openrouter' }).matrix)[0]!
+        .agents.map(({ endpoint }) => endpoint),
+      [undefined, 'openrouter'],
+    );
+    assert.throws(
+      () =>
+        parse(
+          { ...codex, endpoint: 'openrouter' },
+          { ...codex, endpoint: 'openrouter' },
+        ),
+      /unique/,
+    );
+    for (const endpoint of ['', 'Open', 'a-b', 'https://x.example', '1a'])
+      assert.throws(() => parse({ ...codex, endpoint }), BenchmarkModelError);
+    for (const adapter of ['claude-code', 'custom-agent'])
       assert.throws(
         () =>
           parse({

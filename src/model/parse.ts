@@ -392,7 +392,11 @@ const AgentSelectionSchema = ModelRefSchema.extend({
   .strict()
   .superRefine((agent, context) => {
     for (const field of ['endpoint', 'upstream_providers'] as const) {
-      if (agent.adapter !== 'opencode' && agent[field] !== undefined) {
+      if (
+        agent.adapter !== 'opencode' &&
+        !(field === 'endpoint' && agent.adapter === 'codex') &&
+        agent[field] !== undefined
+      ) {
         context.addIssue({
           code: z.ZodIssueCode.custom,
           path: [field],

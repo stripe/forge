@@ -14,11 +14,16 @@ import {
   type CredentialReference,
   credentialReference,
 } from '../../contracts/credentials.ts';
+import type { AgentSelectionV1 } from '../../model/types.ts';
 import { FORGE_CODEX_VERSION } from '../../runtime/docker/assets.ts';
 import { hasWebSearch } from '../../setup/forgeWebSearch.ts';
 import { createAgentModelProbe } from '../../validation/agentProbe.ts';
 import { FORGE_VERSION } from '../../version.ts';
 import { codexRejection, createCodexInvocationCapture } from './diagnostics.ts';
+import {
+  type CodexEndpoint,
+  CodexEndpointConfigurationError,
+} from './endpoints.ts';
 import { loadCodexEvidence, loadCodexNativeArtifact } from './evidence.ts';
 import {
   assertCodexRuntimeLayout,
@@ -43,6 +48,8 @@ export interface CodexAdapterOptions {
   readonly credentialEnvironmentName?: string;
   /** API root including /v1 when required; must support the Responses API. */
   readonly baseUrl?: string;
+  /** Host routing by endpoint name; selections without one keep baseUrl and credential. */
+  readonly endpoints?: Readonly<Record<string, CodexEndpoint>>;
 }
 
 /** Codex exec hosted inside an independently isolated Forge runtime. */
@@ -91,25 +98,41 @@ export function createCodexAdapter(
       'Codex credentials must not override runtime paths or API routing.',
     );
   }
+  const endpoints = new Map(
+    Object.entries(options.endpoints ?? {}).map(([name, endpoint]) => [
+      name,
+      Object.freeze({
+        baseUrl: validateBaseUrl(endpoint.baseUrl),
+        credential: credentialReference(endpoint.credential),
+      }),
+    ]),
+  );
+  const selectedEndpoint = (selection: AgentSelectionV1) => {
+    if (selection.endpoint === undefined) return { baseUrl, credential };
+    const endpoint = endpoints.get(selection.endpoint);
+    if (endpoint === undefined)
+      throw new CodexEndpointConfigurationError(selection.endpoint);
+    return endpoint;
+  };
+  // Codex 0.149.0 model-provider-info supports these fields. Custom providers
+  // default supports_websockets to false; core/client.rs sets store: false.
   // Explicit, non-secret command overrides select the endpoint and auth source
   // on every turn. The run-owned home must never inherit a developer login.
-  const configuration = [
-    'model_provider="forge"',
-    'model_providers.forge.name="Forge"',
-    `model_providers.forge.base_url=${JSON.stringify(baseUrl)}`,
-    `model_providers.forge.env_key=${JSON.stringify(credentialEnvironmentName)}`,
-    'model_providers.forge.wire_api="responses"',
-    'model_providers.forge.requires_openai_auth=false',
-    'cli_auth_credentials_store="ephemeral"',
-    'analytics.enabled=false',
-    'check_for_update_on_startup=false',
-  ].flatMap((value) => ['-c', value]);
-  const requirements = (selection: {
-    adapter: string;
-    provider: string;
-    hook_trust?: string;
-    model_profile?: unknown;
-  }): AgentRuntimeRequirements => {
+  const configuration = (endpointBaseUrl: string) =>
+    [
+      'model_provider="forge"',
+      'model_providers.forge.name="Forge"',
+      `model_providers.forge.base_url=${JSON.stringify(endpointBaseUrl)}`,
+      `model_providers.forge.env_key=${JSON.stringify(credentialEnvironmentName)}`,
+      'model_providers.forge.wire_api="responses"',
+      'model_providers.forge.requires_openai_auth=false',
+      'cli_auth_credentials_store="ephemeral"',
+      'analytics.enabled=false',
+      'check_for_update_on_startup=false',
+    ].flatMap((value) => ['-c', value]);
+  const requirements = (
+    selection: AgentSelectionV1,
+  ): AgentRuntimeRequirements => {
     if (selection.model_profile !== undefined) {
       throw new TypeError('model_profile is not supported by Codex.');
     }
@@ -124,24 +147,42 @@ export function createCodexAdapter(
     ) {
       throw new TypeError('Codex hook_trust must be native or automation.');
     }
+    const endpoint = selectedEndpoint(selection);
     return {
       executables: [executable],
       environment: {
         variables: { CODEX_HOME: layout.configDirectory },
-        credentials: { [credentialEnvironmentName]: { reference: credential } },
+        credentials: {
+          [credentialEnvironmentName]: { reference: endpoint.credential },
+        },
       },
       stateDirectories: [
         { id: CODEX_HOME_STATE_ID, containerPath: layout.configDirectory },
       ],
     };
   };
+  const metadata = Object.freeze({
+    endpoint_mode: options.baseUrl === undefined ? 'default' : 'custom',
+    layout_mode: usesDefaultCodexLayout(layout) ? 'default' : 'custom',
+  } as const);
   return Object.freeze({
     id,
     version: FORGE_VERSION,
-    metadata: Object.freeze({
-      endpoint_mode: options.baseUrl === undefined ? 'default' : 'custom',
-      layout_mode: usesDefaultCodexLayout(layout) ? 'default' : 'custom',
-    }),
+    metadata,
+    ...(endpoints.size === 0
+      ? {}
+      : {
+          metadataForSelection(selection: AgentSelectionV1) {
+            requirements(selection);
+            return Object.freeze({
+              ...metadata,
+              endpoint_mode:
+                selection.endpoint === undefined
+                  ? metadata.endpoint_mode
+                  : 'custom',
+            } as const);
+          },
+        }),
     pluginInstaller: createCodexPluginInstaller({
       adapterId: id,
       executable,
@@ -150,9 +191,10 @@ export function createCodexAdapter(
     requirements,
     probeModel(selection) {
       requirements(selection);
+      const endpoint = selectedEndpoint(selection);
       return createAgentModelProbe({
-        endpoint: `${baseUrl.replace(/\/+$/, '')}/responses`,
-        credential,
+        endpoint: `${endpoint.baseUrl.replace(/\/+$/, '')}/responses`,
+        credential: endpoint.credential,
         model: selection.model,
         protocol: 'responses',
       });
@@ -187,6 +229,9 @@ export function createCodexAdapter(
     async openSession(context): Promise<AgentSession> {
       requirements(context.selection);
       assertCodexRuntimeLayout(layout, context.runtime.paths);
+      const providerConfiguration = configuration(
+        selectedEndpoint(context.selection).baseUrl,
+      );
       let currentSessionId: string | undefined;
       let previousUsage: AgentTokenUsage | undefined;
       let sending = false;
@@ -228,7 +273,7 @@ export function createCodexAdapter(
                 [
                   executable,
                   'exec',
-                  ...configuration,
+                  ...providerConfiguration,
                   ...(hasWebSearch(context.plan)
                     ? ['-c', 'web_search="disabled"']
                     : []),

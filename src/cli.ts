@@ -5,6 +5,10 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createClaudeCodeAdapter } from './agents/claude-code/index.ts';
+import {
+  codexEndpointCredentialEnvironment,
+  parseCodexEndpoints,
+} from './agents/codex/endpoints.ts';
 import { createCodexAdapter } from './agents/codex/index.ts';
 import {
   openCodeEndpointCredentialEnvironment,
@@ -250,9 +254,11 @@ export async function createDefaultCliComposition(
   const openaiCompletionProvider = createOpenAICompletionProvider({
     ...(codexBaseUrl === undefined ? {} : { baseUrl: codexBaseUrl }),
   });
+  const codexEndpoints = parseCodexEndpoints(environment);
   const codex = createCodexAdapter({
     credential: OPENAI_API_KEY_REFERENCE,
     ...(codexBaseUrl === undefined ? {} : { baseUrl: codexBaseUrl }),
+    endpoints: codexEndpoints,
   });
   const opencodeBaseUrl = environment.OPENCODE_BASE_URL;
   const opencodeEndpoints = parseOpenCodeEndpoints(environment);
@@ -276,6 +282,10 @@ export async function createDefaultCliComposition(
           'OPENAI_API_KEY'),
     ],
     // Each named endpoint's key comes from its own host variable.
+    ...Object.values(codexEndpoints).flatMap(({ credential }) => {
+      const variable = codexEndpointCredentialEnvironment(credential);
+      return variable === undefined ? [] : [[credential, variable] as const];
+    }),
     ...Object.values(opencodeEndpoints).flatMap(({ credential }) => {
       const variable = openCodeEndpointCredentialEnvironment(credential);
       return variable === undefined ? [] : [[credential, variable] as const];

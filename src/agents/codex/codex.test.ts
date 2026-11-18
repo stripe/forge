@@ -68,6 +68,8 @@ function fixture(
     paths?: RuntimeLogicalPaths;
     missingState?: boolean;
     hookTrust?: 'native' | 'automation';
+    endpoint?: string;
+    model?: string;
     command?: (call: Call) => CommandResult | Promise<CommandResult>;
   } = {},
 ) {
@@ -77,6 +79,8 @@ function fixture(
       ...selection,
       adapter: adapter.id,
       provider: options.adapterOptions?.provider ?? selection.provider,
+      ...(options.endpoint === undefined ? {} : { endpoint: options.endpoint }),
+      ...(options.model === undefined ? {} : { model: options.model }),
       ...(options.hookTrust === undefined
         ? {}
         : { hook_trust: options.hookTrust }),
@@ -327,6 +331,98 @@ http_headers={"X-Wrong"="synthetic-secret"}
       );
       assert.equal(call.scope, 'agent');
     }
+  });
+
+  it('selects named Responses routing on initial and resumed turns without changing defaults', async () => {
+    const endpoints = {
+      openrouter: {
+        baseUrl: 'https://openrouter.example/api/v1',
+        credential: 'codex.endpoint.openrouter.api-key',
+      },
+    };
+    const test = fixture({
+      endpoint: 'openrouter',
+      model: 'openai/gpt-6.2-sol',
+      adapterOptions: { baseUrl: 'https://host.example/v1', endpoints },
+    });
+    // Adapter configuration is snapshotted; host mutation cannot reroute a run.
+    endpoints.openrouter.baseUrl = 'https://changed.example/v1';
+    endpoints.openrouter.credential = 'changed.key';
+    const requirements = test.adapter.requirements(test.sessionContext.selection);
+    assert.deepEqual(requirements.environment.credentials, {
+      CODEX_API_KEY: { reference: 'codex.endpoint.openrouter.api-key' },
+    });
+    const probe = test.adapter.probeModel!(test.sessionContext.selection);
+    assert.equal(probe.endpoint, 'https://openrouter.example/api/v1/responses');
+    const session = await test.adapter.openSession(test.sessionContext);
+    await session.send('First', { signal: test.sessionContext.signal });
+    await session.send('Continue', { signal: test.sessionContext.signal });
+    for (const call of test.calls) {
+      assertIsolatedCommand(call.argv);
+      const config = configArguments(call.argv);
+      assert.ok(
+        config.includes(
+          'model_providers.forge.base_url="https://openrouter.example/api/v1"',
+        ),
+      );
+      assert.ok(
+        config.includes('model_providers.forge.env_key="CODEX_API_KEY"'),
+      );
+      assert.ok(config.includes('model_providers.forge.wire_api="responses"'));
+      assert.ok(
+        config.includes('model_providers.forge.requires_openai_auth=false'),
+      );
+      assert.equal(
+        call.argv[call.argv.indexOf('--model') + 1],
+        'openai/gpt-6.2-sol',
+      );
+      assert.doesNotMatch(call.argv.join('\n'), /codex\.endpoint|changed\.key/);
+    }
+    assert.ok(test.calls[1]!.argv.includes('resume'));
+    const baseline = fixture({
+      adapterOptions: { baseUrl: 'https://host.example/v1' },
+    });
+    const configured = fixture({
+      adapterOptions: { baseUrl: 'https://host.example/v1', endpoints },
+    });
+    for (const value of [baseline, configured]) {
+      const session = await value.adapter.openSession(value.sessionContext);
+      await session.send('First', { signal: value.sessionContext.signal });
+      await session.send('Continue', { signal: value.sessionContext.signal });
+    }
+    assert.deepEqual(
+      configured.calls.map(({ argv }) => argv),
+      baseline.calls.map(({ argv }) => argv),
+    );
+    assert.deepEqual(
+      configured.adapter.requirements(selection),
+      baseline.adapter.requirements(selection),
+    );
+    assert.deepEqual(configured.adapter.metadata, baseline.adapter.metadata);
+    const defaultRouting = createCodexAdapter({ endpoints });
+    assert.deepEqual(
+      defaultRouting.metadataForSelection!(selection),
+      createCodexAdapter().metadata,
+    );
+    assert.equal(
+      defaultRouting.metadataForSelection!({ ...selection, endpoint: 'openrouter' })
+        .endpoint_mode,
+      'custom',
+    );
+  });
+
+  it('fails named endpoint preflight clearly without falling back to the default', () => {
+    const adapter = createCodexAdapter({ baseUrl: 'https://host.example/v1' });
+    const named = { ...selection, endpoint: 'openrouter' };
+    for (const check of [
+      adapter.requirements,
+      adapter.evidenceIdentity,
+      adapter.probeModel!,
+    ])
+      assert.throws(
+        () => check(named),
+        /set CODEX_ENDPOINT_OPENROUTER_BASE_URL/,
+      );
   });
 
   it('checks the exact binary version only through the uncredentialed preparation runner', async () => {

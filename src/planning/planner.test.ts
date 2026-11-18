@@ -256,6 +256,55 @@ describe('experiment expansion and run planning', () => {
     assert.deepEqual(plans[0]!.agent.upstream_providers, ['google-vertex']);
   });
 
+  it('keeps Codex endpoint names in immutable plans and separates their identity', () => {
+    const experiment = experimentConfig();
+    const agent = {
+      adapter: 'codex',
+      provider: 'openai',
+      model: 'openai/gpt-6.2-sol',
+    };
+    experiment.matrix = {
+      cases: [CASE_A_PATH],
+      treatments: ['baseline'],
+      agents: [
+        agent,
+        { ...agent, endpoint: 'openrouter' },
+        { ...agent, endpoint: 'gateway' },
+      ],
+      repetitions: 1,
+      retries: 0,
+    };
+    experiment.treatments = { baseline: { setup: [] } };
+    const loaded = inputs({ experiment });
+    const plans = expandExperiment(experiment, loaded.dataset).map(
+      (selection) => resolveRunPlan({ ...loaded, selection }),
+    );
+    assert.deepEqual(
+      plans.map((plan) => plan.agent.endpoint),
+      [undefined, 'openrouter', 'gateway'],
+    );
+    assert.equal(Object.hasOwn(plans[0]!.agent, 'endpoint'), false);
+    assert.equal(new Set(plans.map(resolvedRunPlanSha256)).size, 3);
+    for (const plan of plans) {
+      assert.deepEqual(plan.agent, plan.selection.agent);
+      assert.ok(Object.isFrozen(plan.agent));
+      assert.equal(plan.agent.model, agent.model);
+      assert.equal(plan.agent.hook_trust, 'native');
+    }
+    const defaultOnly = structuredClone(experiment);
+    defaultOnly.matrix.agents = [agent];
+    const defaultInputs = inputs({ experiment: defaultOnly });
+    assert.equal(
+      resolvedRunPlanSha256(plans[0]!),
+      resolvedRunPlanSha256(
+        resolveRunPlan({
+          ...defaultInputs,
+          selection: expandExperiment(defaultOnly, defaultInputs.dataset)[0]!,
+        }),
+      ),
+    );
+  });
+
   it('records Codex hook trust explicitly and separates policies in selection and plan identity', () => {
     const experiment = experimentConfig();
     experiment.matrix.agents = [

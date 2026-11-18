@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -9,6 +11,7 @@ import {
   createCodexAdapter,
 } from '../src/agents/codex/index.ts';
 import { parseAtifTrajectory } from '../src/atif/index.ts';
+import { createDefaultCliComposition } from '../src/cli.ts';
 import type { CommandResult } from '../src/contracts/command.ts';
 import { attemptDiagnosticsIdentity } from '../src/diagnostics/model.ts';
 import {
@@ -68,7 +71,11 @@ function rolloutPath(sessionId: string): string {
   return `sessions/2026/08/20/rollout-2026-08-20T12-00-00-${sessionId}.jsonl`;
 }
 
-function nativeRollout(turns: readonly Turn[], sessionId = SESSION_ID): string {
+function nativeRollout(
+  turns: readonly Turn[],
+  sessionId = SESSION_ID,
+  model = selection.model,
+): string {
   const records: unknown[] = [
     {
       type: 'session_meta',
@@ -87,7 +94,7 @@ function nativeRollout(turns: readonly Turn[], sessionId = SESSION_ID): string {
       { type: 'event_msg', payload: { type: 'task_started', turn_id: turnId } },
       {
         type: 'turn_context',
-        payload: { turn_id: turnId, model: selection.model },
+        payload: { turn_id: turnId, model },
       },
       {
         type: 'response_item',
@@ -378,6 +385,7 @@ async function fixture(
   plan: ResolvedRunPlanV1,
   options: {
     responses?: readonly string[];
+    respond?: (call: RecordedTestCommand) => Promise<string>;
     native?: (turns: readonly Turn[]) => string | undefined;
     stdout?: (response: string) => string;
     beforeAgentCommand?: (call: RecordedTestCommand) => Promise<void>;
@@ -416,8 +424,9 @@ async function fixture(
       assert.equal(call.argv[1], 'exec');
       await options.beforeAgentCommand?.(call);
       if (options.agentCommand) return options.agentCommand(call);
-      const response =
-        options.responses?.[turns.length] ?? 'Completed the answer.';
+      const response = options.respond
+        ? await options.respond(call)
+        : options.responses?.[turns.length] ?? 'Completed the answer.';
       const prompt = call.argv.at(-1)!;
       turns.push({ prompt, response });
       const run = runtime.runs[0]!;
@@ -522,6 +531,201 @@ function twoTurnProvider() {
 }
 
 describe('Codex engine integration', () => {
+  it('routes a named Codex endpoint through a local Responses fixture while Ava and the judge stay on their host endpoint', async () => {
+    const named = {
+      ...selection,
+      model: 'openai/gpt-6.2-sol',
+      endpoint: 'openrouter',
+    };
+    const hostModel = { provider: 'openai', model: 'gpt-6.1-sol' };
+    const plan = createTestResolvedRunPlan({
+      agent: named,
+      mode: 'multi_turn',
+      prompt: 'Create answer.txt.',
+      maxTurns: 1,
+      rolePlayer: hostModel,
+      judge: hostModel,
+      judgingCriteria: ['The answer is complete.'],
+    });
+    const hostResponses = [
+      {
+        user_needs: [{
+          description: 'Create the answer',
+          acceptance: 'The answer exists.',
+          status: 'remaining',
+        }],
+        message: 'Create answer.txt.',
+      },
+      { remaining_need_ids: [], message: '' },
+      criterionJudgment(),
+    ];
+    const requests: Array<{
+      path: string;
+      authorization: string | undefined;
+      body: Record<string, unknown>;
+    }> = [];
+    const server = createServer(async (request, response) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const body = JSON.parse(Buffer.concat(chunks).toString()) as Record<
+        string,
+        unknown
+      >;
+      requests.push({
+        path: request.url!,
+        authorization: request.headers.authorization,
+        body,
+      });
+      const text =
+        request.url === '/router/api/v1/responses'
+          ? 'Completed the answer.'
+          : JSON.stringify(hostResponses.shift());
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({
+        object: 'response',
+        status: 'completed',
+        output: [{
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text }],
+        }],
+        usage: {
+          input_tokens: 10,
+          output_tokens: 5,
+          input_tokens_details: { cached_tokens: 0 },
+        },
+      }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const test = await fixture(plan, {
+        native: (turns) => nativeRollout(turns, SESSION_ID, named.model),
+        // The existing e2e harness fakes the CLI command transport, but uses a
+        // real loopback HTTP request derived from the adapter's generated argv.
+        async respond(call) {
+          const config = Object.fromEntries(call.argv.flatMap((value, index) => {
+            if (value !== '-c') return [];
+            const entry = call.argv[index + 1]!;
+            const split = entry.indexOf('=');
+            return [[entry.slice(0, split), JSON.parse(entry.slice(split + 1))]];
+          }));
+          assert.equal(config['model_providers.forge.wire_api'], 'responses');
+          assert.equal(
+            config['model_providers.forge.requires_openai_auth'],
+            false,
+          );
+          const key = test.runtime.runs[0]!.input.environment.credentials![
+            config['model_providers.forge.env_key']
+          ]!.value;
+          const response = await fetch(`${config['model_providers.forge.base_url']}/responses`, {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${key}`,
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify({
+              model: call.argv[call.argv.indexOf('--model') + 1],
+              input: [{ role: 'user', content: call.argv.at(-1) }],
+              store: false,
+            }),
+          });
+          const body = await response.json() as {
+            output: Array<{ content: Array<{ text: string }> }>;
+          };
+          return body.output[0]!.content[0]!.text;
+        },
+        stdout: (response) => {
+          const records = stream(response).split('\n');
+          records.splice(1, 0, JSON.stringify({
+            type: 'item.completed',
+            item: {
+              id: 'item_0',
+              type: 'error',
+              message: `Model metadata for \`${named.model}\` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.`,
+            },
+          }));
+          return records.join('\n');
+        },
+      });
+      const host = await createDefaultCliComposition({
+        datasetRoot: test.root,
+        resultsRoot: test.resultsRoot,
+        environment: {
+          CODEX_ENDPOINT_OPENROUTER_BASE_URL: `${origin}/router/api/v1`,
+          CODEX_ENDPOINT_OPENROUTER_API_KEY: AGENT_SECRET,
+          OPENAI_BASE_URL: `${origin}/host/v1`,
+          OPENAI_API_KEY: COMPLETION_SECRET,
+        },
+      });
+      const composition = {
+        ...test.composition,
+        agents: host.agents,
+        completionProviders: host.completionProviders!,
+        credentialResolver: host.credentialResolver,
+      };
+      preflightEval({ plan, composition });
+      assert.equal(requests.length, 0);
+      assert.equal(test.runtime.runs.length, 0);
+      const completed = await executeEval({
+        runId: 'codex-named-responses',
+        plan,
+        composition,
+      });
+      const verified = await verifyCompletedRun(completed.location);
+      assert.equal(verified.result.evaluation.status, 'passed');
+      assert.equal(verified.result.evidence.completeness, 'complete');
+      assert.equal(verified.result.selection.agent.endpoint, 'openrouter');
+      assert.equal(verified.result.agent.estimated_cost_usd, null);
+      assert.equal(verified.result.agent.metadata!.endpoint_mode, 'custom');
+      assert.equal(verified.result.agent.usage!.input_tokens, 10);
+      assert.equal(
+        verified.result.completion_calls.filter((call) => call.purpose === 'role_player')
+          .length,
+        2,
+      );
+      assert.equal(
+        verified.result.completion_calls.filter((call) => call.purpose === 'judge')
+          .length,
+        1,
+      );
+      assert.equal(hostResponses.length, 0);
+      assert.equal(requests.length, 4);
+      for (const request of requests) {
+        const agent = request.path === '/router/api/v1/responses';
+        assert.equal(
+          request.path,
+          agent ? '/router/api/v1/responses' : '/host/v1/responses',
+        );
+        assert.equal(
+          request.authorization,
+          `Bearer ${agent ? AGENT_SECRET : COMPLETION_SECRET}`,
+        );
+        assert.equal(request.body.model, agent ? named.model : hostModel.model);
+        assert.equal(request.body.store, false);
+      }
+      const trajectory = parseAtifTrajectory(
+        await readArtifact(completed.location, 'trajectory.json'),
+      );
+      assert.equal(trajectory.agent.model_name, named.model);
+      await assertRestrictedNative(completed, test.native()!);
+      for (const artifact of completed.result.artifacts) {
+        const body = await fs.readFile(
+          path.join(completed.location, artifact.path),
+          'utf8',
+        );
+        for (const secret of [AGENT_SECRET, COMPLETION_SECRET])
+          assert.ok(!body.includes(secret));
+        assert.ok(!body.includes(origin));
+      }
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => error ? reject(error) : resolve()),
+      );
+    }
+  });
+
   it('preflights without authority, then commits verifiable one-shot native evidence and scoped credentials', async () => {
     const plan = createTestResolvedRunPlan({
       agent: selection,

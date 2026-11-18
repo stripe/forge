@@ -1729,7 +1729,7 @@ function buildEvalPreflight(
   const agent = selectedAgent(plan, composition);
   const agentMetadata = agentAdapterMetadataSchema
     .optional()
-    .parse(agent.metadata);
+    .parse(agent.metadataForSelection?.(plan.agent) ?? agent.metadata);
   const agentEvidenceIdentity = parseAgentEvidenceIdentity(
     agent.evidenceIdentity(plan.agent),
   );

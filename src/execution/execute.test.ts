@@ -873,7 +873,7 @@ describe('executeEval', () => {
     },
   );
 
-  it('persists a preflight metadata snapshot without replacing custom adapter versions', async () => {
+  it.each(['static', 'selection'] as const)('persists a %s preflight metadata snapshot without replacing custom adapter versions', async (source) => {
     const fixture = await executionFixture();
     const store = createArtifactStore({
       root: path.join(fixture.root, 'artifacts'),
@@ -886,7 +886,19 @@ describe('executeEval', () => {
     };
     const configuredAgent: AgentAdapter = {
       ...agent,
-      metadata,
+      ...(source === 'static'
+        ? { metadata }
+        : {
+            metadata: {
+              endpoint_mode: 'default' as const,
+              layout_mode: 'default' as const,
+            },
+            metadataForSelection(selection) {
+              assert.deepEqual(selection, fixture.plan.agent);
+              assert.deepEqual(fixture.calls, []);
+              return metadata;
+            },
+          }),
       async prepare(context) {
         metadata.layout_mode = 'default';
         await agent.prepare(context);
@@ -915,17 +927,20 @@ describe('executeEval', () => {
     );
   });
 
-  it('rejects undeclared adapter metadata before resolving credentials or allocating a runtime', async () => {
+  it.each(['static', 'selection'] as const)('rejects undeclared %s adapter metadata before resolving credentials or allocating a runtime', async (source) => {
     const fixture = await executionFixture();
     const composition = fixture.composition(inertStore());
     const agent = composition.agents.get('claude-code')!;
+    const metadata = {
+      endpoint_mode: 'custom',
+      layout_mode: 'default',
+      endpoint: 'https://private.example.com',
+    };
     const configuredAgent = {
       ...agent,
-      metadata: {
-        endpoint_mode: 'custom',
-        layout_mode: 'default',
-        endpoint: 'https://private.example.com',
-      },
+      ...(source === 'static'
+        ? { metadata }
+        : { metadataForSelection: () => metadata }),
     } as AgentAdapter;
     assert.throws(
       () =>
