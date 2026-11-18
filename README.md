@@ -62,8 +62,8 @@ For the built-in CLI, you need:
 | --- | --- | --- |
 | Claude Code, one-shot with checks only | `ANTHROPIC_API_KEY` | None |
 | Claude Code with Ava or judging criteria | `ANTHROPIC_API_KEY` | Selected host provider credential |
-| Codex, one-shot with checks only | `CODEX_API_KEY` | None |
-| Codex with Ava or judging criteria | `CODEX_API_KEY` | Selected host provider credential |
+| Codex, one-shot with checks only | `CODEX_API_KEY`, or the named endpoint key below | None |
+| Codex with Ava or judging criteria | `CODEX_API_KEY`, or the named endpoint key below | Selected host provider credential |
 | OpenCode with an OpenAI-compatible endpoint | `OPENCODE_API_KEY` | Selected host provider credential when Ava or judging is used |
 | Ordinary `validate` or `plan` | None | None |
 
@@ -99,9 +99,9 @@ models:
 OpenAI host completions use the Responses API with strict JSON Schema,
 `store: false`, and `OPENAI_API_KEY` (credential reference
 `openai.completion-api-key`). `OPENAI_BASE_URL` optionally sets the complete
-API root, including `/v1`; Forge appends `/responses`. Codex uses the same
-endpoint setting but its separate `CODEX_API_KEY` credential. Neither key
-falls back to the other. GPT-5 and later and o-series model identifiers omit
+API root, including `/v1`; Forge appends `/responses`. Codex without a named
+`endpoint` uses the same URL but its separate `CODEX_API_KEY` credential.
+Neither key falls back to the other. GPT-5 and later and o-series model identifiers omit
 `temperature` and receive an output budget of at least 16,000 tokens to allow
 for reasoning. Reasoning blocks are excluded from completion text.
 
@@ -118,11 +118,39 @@ For an Anthropic-compatible service, set both `ANTHROPIC_BASE_URL` and
 instead of selecting `ANTHROPIC_API_KEY`. The service must support the APIs
 used by Claude Code and host-side `/v1/messages`, including structured output.
 
-Codex optionally accepts `OPENAI_BASE_URL`, a complete Responses-compatible
-API root such as `https://gateway.example.com/v1`. The CLI reads
-`CODEX_API_KEY`, without falling back to `OPENAI_API_KEY`. Remote endpoints
-must use HTTPS and be reachable from the container; host-side completions
-must also reach their endpoint. A host loopback address points at the
+Codex without `endpoint` optionally accepts `OPENAI_BASE_URL`, a complete
+Responses-compatible API root such as `https://gateway.example.com/v1`. The CLI
+reads `CODEX_API_KEY`, without falling back to `OPENAI_API_KEY`.
+To route Codex independently of Ava and the judge, select a named endpoint:
+
+```yaml
+matrix:
+  agents:
+    - { adapter: codex, provider: openai, model: openai/gpt-6.2-sol, endpoint: openrouter }
+```
+
+```sh
+export CODEX_ENDPOINT_OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
+export CODEX_ENDPOINT_OPENROUTER_API_KEY=your-openrouter-key
+```
+
+Codex sends the exact model ID to that root plus `/responses`, using the
+endpoint's key with `store: false`. Ava and the judge keep `OPENAI_BASE_URL`
+and `OPENAI_API_KEY`; a named Codex selection needs no `CODEX_API_KEY`.
+Names start with a lowercase letter and contain up to 63 lowercase letters,
+digits, or underscores. The host variables uppercase the name. A missing
+`CODEX_ENDPOINT_<NAME>_BASE_URL` fails pure preflight; a missing
+`CODEX_ENDPOINT_<NAME>_API_KEY` fails credential lookup before allocation.
+The credential reference is `codex.endpoint.<name>.api-key`, overridable with
+`--credential-env codex.endpoint.openrouter.api-key=MY_ROUTER_KEY`.
+Like [OpenCode endpoints](#opencode-setup), the name participates in selection
+identity and reports; URLs and keys stay outside plan and result metadata.
+Keep the same host mapping on resume. Claude Code rejects `endpoint`.
+Responses compatibility, tool support, and model availability require an eval
+smoke; unknown exact model IDs have a null cost estimate.
+
+Remote endpoints must use HTTPS and be reachable from the container; host-side
+completions must also reach their endpoint. A host loopback address points at the
 container when used by the agent, including names ending in `.localhost`.
 A successful host-side request does not prove coding-agent connectivity.
 For coding-agent model endpoints, the CLI creates no host bridge; supply an
@@ -440,8 +468,8 @@ contents, but does not pin future installs. See the
 [plugin contract](docs/plugin-action.md) for installation provenance and source
 selection.
 
-To compare inference providers for a model, name an `endpoint` on the agent
-selection. The name is experiment config: arms that differ only by endpoint are
+To compare inference providers for a model, name an `endpoint` on the OpenCode
+agent selection. The name is experiment config: arms that differ only by endpoint are
 different selections, and the name is recorded in `plan.json` and the selection
 copy in `result.json`. Routing stays on the host, which maps each name to an API
 root and key. Forge does not write the URL or key into the plan, results, or

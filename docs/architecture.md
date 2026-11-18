@@ -286,8 +286,9 @@ create a new semantic selection. `executeEval` executes one resolved plan once;
 an experiment run controller is responsible for retrying that selection.
 
 A `RunSelection` chooses exactly one case, treatment, complete agent selection,
-and zero-based repetition. Codex selections include `hook_trust`; new plans
-materialize its `native` default, while saved plans may omit it. OpenCode selections
+and zero-based repetition. Codex selections include optional `endpoint` and
+`hook_trust`; new plans materialize the latter's `native` default, while saved
+plans may omit it. OpenCode selections
 include their explicit `model_profile`, and optional `endpoint` and
 `upstream_providers`, in selection identity, plans, results, checkpoints, and
 report grouping. The CLI requires
@@ -1230,20 +1231,29 @@ the profile plus `tool_call: true` into its generated
 `provider.forge.models[selection.model]` entry and supplies the provider package,
 endpoint, and scoped credential. The main and small model use that same alias.
 
-An OpenCode selection may also name an `endpoint` (lowercase letters, digits, and
-underscores; rejected for Claude Code and Codex). The name is experiment config:
+A Codex or OpenCode selection may also name an `endpoint` (a lowercase letter
+followed by up to 62 lowercase letters, digits, or underscores; rejected for
+Claude Code). The name is experiment config:
 it is part of selection identity, so arms that differ only by endpoint are
 distinct selections, and it is recorded in `plan.json` and in the selection copy
 in `result.json` and report coordinates. It is not a score or headline field.
 Routing is host-only: the CLI maps the name to an API root and key from
-`OPENCODE_ENDPOINT_<NAME>_BASE_URL` and `OPENCODE_ENDPOINT_<NAME>_API_KEY`
-(credential reference `opencode.endpoint.<name>.api-key`). Forge does not write
+`CODEX_ENDPOINT_<NAME>_BASE_URL` / `CODEX_ENDPOINT_<NAME>_API_KEY` or
+`OPENCODE_ENDPOINT_<NAME>_BASE_URL` / `OPENCODE_ENDPOINT_<NAME>_API_KEY`,
+with the name uppercased (credential references `codex.endpoint.<name>.api-key`
+and `opencode.endpoint.<name>.api-key`). Codex uses Responses and its scoped
+`CODEX_API_KEY` runtime variable; OpenCode uses Chat Completions. Codex
+selections without `endpoint` retain `OPENAI_BASE_URL` and `CODEX_API_KEY`;
+OpenCode retains `OPENCODE_BASE_URL` and `OPENCODE_API_KEY`. Host completions
+retain their independent URL and credential. Forge does not write
 URLs, hosts, or keys into the plan, results, or reports. Redaction covers
 resolved credential values, not URLs, so text the agent echoes (for example its
 base URL) can appear in normalized transcripts, and the restricted native
 artifact retains raw bytes. An unconfigured name fails pure preflight. Because the plan
 records only the name, the same name can resolve to different hosts on different
 machines; Forge does not capture that mapping.
+`createCodexAdapter` accepts an explicit host-owned `endpoints` map of API roots
+and credential references, alongside its existing default routing options.
 
 An OpenCode selection may also set `upstream_providers`, 1 to 16 unique
 provider slugs in preference order (rejected for Claude Code and Codex). It is
@@ -1313,6 +1323,9 @@ identity; independently released integrations supply their own versions. Narrow
 configuration metadata records endpoint and layout modes separately. Preflight
 validates and snapshots this metadata before any credentials or resources are
 resolved; results retain the snapshots rather than rereading mutable host objects.
+Adapters may supply pure `metadataForSelection` to override static `metadata`;
+Codex uses this for named endpoint routing, reporting `custom` for named
+selections while preserving the existing metadata for selections without one.
 
 ### One-shot mode
 
