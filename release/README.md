@@ -1,6 +1,7 @@
 # Stripe integration sample experiment
 
-The `stripe-integration-public-evals` dataset contains 69 cases covering
+The `stripe-integration-public-evals` dataset is version `1.0.0` and contains
+69 cases, each at version `1.0.0`, covering
 Connect (19), Payments (24), and Subscriptions (26). Each case includes its task,
 opening prompt, ten-turn limit, and judging criteria with explicit
 requirement levels. The cases have no fixture files or setup steps.
@@ -32,7 +33,7 @@ The [baseline experiment](experiment.yaml) uses
 `dataset.path: ./datasets/stripe-integration-public-evals` and pins the
 dataset ID and version. Copy `release/` to run it elsewhere without rewriting
 configuration. It selects this case once with Claude Code and Sonnet 4.6,
-using the [default host models](../README.md#requirements--credentials)
+using the [default host models](../docs/reference.md#requirements--credentials)
 for Ava and judging. Override either with `models.role_player` or `models.judge`
 in the experiment. Runtime and model choices belong to the experiment rather
 than the dataset.

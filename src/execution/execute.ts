@@ -7,6 +7,7 @@ import {
   parseNormalizedTrajectory,
   serializeAtifTrajectory,
 } from '../atif/index.ts';
+import type { CompletionRetryOptions } from '../completionRetry.ts';
 import type {
   AgentAdapter,
   AgentEvidenceIdentity,
@@ -56,6 +57,7 @@ import {
   resolveCredentialDeclarations,
   validateCredentialDeclarations,
 } from '../credentialDeclarations.ts';
+import { criterionEvidenceWarnings } from '../evaluation/criterionEvidence.ts';
 import {
   type CriterionCompletionRequest,
   collectJudgeWorkspaceEvidence,
@@ -66,6 +68,7 @@ import {
 import { sizeJudgePrompt } from '../evaluation/judgeEvidenceBudget.ts';
 import { boundJudgeWorkspaceEvidence } from '../evaluation/judgeWorkspace.ts';
 import { resolveJudgeTranscript } from '../evaluation/resolveJudgeTranscript.ts';
+import { samplingResultBudgetIssue } from '../evaluation/samplingResultBudget.ts';
 import {
   createDriverFallbackEvidence,
   parseAgentEvidenceIdentity,
@@ -78,6 +81,12 @@ import {
   type ConversationTurn,
   runConversation,
 } from '../interaction/index.ts';
+import {
+  boundToolResult,
+  interactionToolResult,
+  MAX_RUN_TOOL_RESULT_CODE_UNITS,
+  MAX_TOOL_RESULT_CODE_UNITS,
+} from '../interaction/toolResult.ts';
 import { hasDeterministicWorkspaceChecks } from '../model/checks.ts';
 import { sha256Digest } from '../model/hashes.ts';
 import {
@@ -85,6 +94,7 @@ import {
   type JsonValue,
   type ResolvedRunPlanV1,
 } from '../model/index.ts';
+import { judgeMethodOf } from '../model/judgeMethod.ts';
 import { parseResolvedRunPlanWithSetupActions } from '../model/parse.ts';
 import { serializeResolvedRunPlan } from '../planning/index.ts';
 import {
@@ -108,10 +118,12 @@ import {
   type SetupArtifactV1,
   type WorkspaceEvidenceV1,
 } from '../results/index.ts';
+import type { CompletionCallTotalsV1 } from '../results/types.ts';
 import { boundedErrorMessage } from '../security/errorMessage.ts';
 import {
   assertNoSecrets,
   assertNoSecretsInJsonValue,
+  createSecretRedactor,
   redactSecrets,
 } from '../security/redaction.ts';
 import { serializeCanonicalJson } from '../serialization.ts';
@@ -170,6 +182,11 @@ interface ExecuteEvalTestHooks {
     failedAttempt: number,
     signal: AbortSignal,
   ) => Promise<void>;
+  /** Deterministic clock, jitter, and sleep for Ava and judge retries. */
+  readonly completionRetry?: Pick<
+    CompletionRetryOptions,
+    'now' | 'random' | 'sleep'
+  >;
   /** Injects first-party test actions without exposing a host action registry. */
   readonly setupExecutor?: SetupExecutor;
 }
@@ -316,6 +333,12 @@ export async function executeEvalWithTestHooks(
   const timeoutSignal = AbortSignal.timeout(input.plan.limits.run_timeout_ms);
   const signal = AbortSignal.any([externalSignal, timeoutSignal]);
   const now = input.now ?? (() => new Date());
+  const retryOptions = {
+    ...hooks.completionRetry,
+    deadline:
+      (hooks.completionRetry?.now ?? Date.now)() +
+      input.plan.limits.run_timeout_ms,
+  };
   const startedAt = now();
   const events = createRunEventEmitter(
     input.composition.observer ? [input.composition.observer] : [],
@@ -434,8 +457,10 @@ export async function executeEvalWithTestHooks(
         input.plan,
         session,
         completions,
+        secrets,
         signal,
         hooks.waitBeforeCompletionRetry,
+        retryOptions,
       );
     });
 
@@ -477,12 +502,14 @@ export async function executeEvalWithTestHooks(
         preflight.agent,
         interaction.sessionId,
       );
+      const redactor = createSecretRedactor(secrets);
       const evidence = selectAgentEvidence({
         agent: preflight.agent,
         identity: preflight.agentEvidenceIdentity,
         model: input.plan.agent.model,
         sessionId: interaction.sessionId,
         completedTurns: interaction.turns,
+        redactor,
         collected,
       });
       assertEvidenceMatchesRun(
@@ -490,11 +517,21 @@ export async function executeEvalWithTestHooks(
         preflight.agent,
         interaction.sessionId,
       );
-      return { evidence, nativeArtifact };
+      return {
+        evidence,
+        nativeArtifact,
+        // Native evidence is redacted whole below; fallback also counts the
+        // result text redacted before the driver ledger's own bound.
+        redactions:
+          evidence.completeness === 'fallback'
+            ? redactor.replacements + interaction.toolResultRedactions
+            : 0,
+      };
     });
     const selectedRedacted = redactNormalizedTrajectory(
       selectedEvidence.evidence,
       secrets,
+      selectedEvidence.redactions,
     );
 
     const evaluated = await step('evaluation', async () => {
@@ -504,6 +541,9 @@ export async function executeEvalWithTestHooks(
         | Awaited<ReturnType<typeof judgeCriteria>>
         | undefined;
       let judgeEvidence: JudgeEvidenceV1 | undefined;
+      let evidenceWarnings:
+        | ReturnType<typeof criterionEvidenceWarnings>
+        | undefined;
       const safeWorkspace =
         criteria.length === 0
           ? undefined
@@ -525,6 +565,8 @@ export async function executeEvalWithTestHooks(
                 truncated: entry.truncated,
               })),
               complete: safeWorkspace.complete,
+              // Recorded only when a bound was hit, so untruncated evidence keeps its exact bytes.
+              ...(safeWorkspace.truncated ? { truncated: true } : {}),
               warnings: safeWorkspace.warnings.map((warning) => ({
                 ...warning,
               })),
@@ -545,6 +587,7 @@ export async function executeEvalWithTestHooks(
                     'Driver evidence requires a completed agent session.',
                   );
                 }
+                const driverRedactor = createSecretRedactor(secrets);
                 const evidence = createDriverFallbackEvidence(
                   {
                     agent: preflight.agent,
@@ -552,6 +595,7 @@ export async function executeEvalWithTestHooks(
                     model: input.plan.agent.model,
                     sessionId: interaction.sessionId,
                     completedTurns: interaction.turns,
+                    redactor: driverRedactor,
                   },
                   reason,
                 );
@@ -560,17 +604,30 @@ export async function executeEvalWithTestHooks(
                   preflight.agent,
                   interaction.sessionId,
                 );
-                return redactNormalizedTrajectory(evidence, secrets);
+                return redactNormalizedTrajectory(
+                  evidence,
+                  secrets,
+                  driverRedactor.replacements +
+                    interaction.toolResultRedactions,
+                );
               },
             });
       const redacted = resolved?.redacted ?? selectedRedacted;
       if (resolved !== undefined && prompt !== undefined) {
         const judgeTranscript = resolved.transcript;
         const safeWorkspaceText = prompt.workspaceText;
+        const judgeMethod = judgeMethodOf(input.plan.evaluation.judge!);
+        // Only a method judge shows the capture status and records it.
+        if (judgeMethod !== undefined)
+          evidenceWarnings = criterionEvidenceWarnings({
+            trajectory: redacted.evidence,
+            workspace: safeWorkspace!,
+          });
         criterionResults = await judgeCriteria(
           {
             transcript: judgeTranscript,
             criteria,
+            ...(evidenceWarnings === undefined ? {} : { evidenceWarnings }),
             ...(input.plan.evaluation.example_answer === undefined
               ? {}
               : { exampleAnswer: input.plan.evaluation.example_answer }),
@@ -579,12 +636,21 @@ export async function executeEvalWithTestHooks(
               : { workspaceText: safeWorkspaceText }),
             signal,
           },
-          async (request) => {
-            return (await completions.invoke('judge', request, request.signal))
-              .content;
+          async (request, attempt) => {
+            return (
+              await completions.invoke(
+                'judge',
+                request,
+                request.signal,
+                attempt,
+              )
+            ).content;
           },
           {
+            ...retryOptions,
+            ...(judgeMethod === undefined ? {} : { judgeMethod }),
             redactionSecrets: secrets,
+            onRetryDecision: completions.recordRetryDecision,
             validateRequest: (request) =>
               assertJudgePromptWillRemainUnchanged(request, secrets),
             ...(hooks.waitBeforeCompletionRetry === undefined
@@ -612,6 +678,9 @@ export async function executeEvalWithTestHooks(
               ...(resolved.reason === 'judge_budget_exceeded'
                 ? { omitted: 'judge_budget_exceeded' }
                 : {}),
+              ...(judgeTranscript.warnings === undefined
+                ? {}
+                : { warnings: judgeTranscript.warnings }),
             },
             workspace,
           },
@@ -623,6 +692,7 @@ export async function executeEvalWithTestHooks(
         trajectory: redacted.evidence.trajectory,
         workspace: sealed!.workspace,
         ...(criterionResults === undefined ? {} : { criterionResults }),
+        ...(evidenceWarnings === undefined ? {} : { evidenceWarnings }),
         signal,
       });
       return { ...result, judgeEvidence, redacted };
@@ -659,6 +729,7 @@ export async function executeEvalWithTestHooks(
         runtime: sealed,
         interaction,
         completionCalls: completions.calls,
+        completionCallTotals: completions.totals,
         evidence: evaluated.redacted.evidence,
         redactionCount: evaluated.redacted.replacements,
         evaluation: evaluated.evaluation,
@@ -711,6 +782,7 @@ export async function executeEvalWithTestHooks(
       runtime: sealed,
       interaction,
       completionCalls: completions.calls,
+      completionCallTotals: completions.totals,
       evidence: evaluated.redacted.evidence,
       redactionCount: evaluated.redacted.replacements,
       evaluation: evaluated.evaluation,
@@ -774,16 +846,21 @@ interface ExecutedInteraction {
   readonly sessionId: string | null;
   readonly avaAudit?: AvaConversationAudit;
   readonly failure: RolePlayerErrorV1 | null;
+  readonly toolResultRedactions: number;
 }
 
 async function executeInteraction(
   plan: ResolvedRunPlanV1,
   session: AgentSession,
   completions: PreparedCompletionRuntime,
+  secrets: readonly string[],
   signal: AbortSignal,
   waitBeforeCompletionRetry: ExecuteEvalTestHooks['waitBeforeCompletionRetry'],
+  retryOptions: CompletionRetryOptions,
 ): Promise<ExecutedInteraction> {
   let lastTurnSessionId: string | undefined;
+  let toolResultRedactions = 0;
+  const resultBudget = { remaining: MAX_RUN_TOOL_RESULT_CODE_UNITS };
   const trackedSession: AgentSession = Object.freeze({
     sessionId: () => session.sessionId(),
     async send(
@@ -801,7 +878,13 @@ async function executeInteraction(
           'Agent changed session identity before a completed turn.',
         );
       }
-      const turn = snapshotAgentTurn(await session.send(message, options));
+      const snapshot = snapshotAgentTurn(
+        await session.send(message, options),
+        secrets,
+        resultBudget,
+      );
+      const turn = snapshot.turn;
+      toolResultRedactions += snapshot.toolResultRedactions;
       if (
         (declaredBeforeTurn !== undefined &&
           declaredBeforeTurn !== turn.sessionId) ||
@@ -844,6 +927,7 @@ async function executeInteraction(
       totalCostUsd: response.costUsd ?? null,
       sessionId: resolveSessionId(session, lastTurnSessionId, true),
       failure: null,
+      toolResultRedactions,
     });
   }
 
@@ -863,9 +947,12 @@ async function executeInteraction(
         : { initialPrompt: plan.interaction.initial_prompt }),
       signal,
     },
-    (request) => completions.invoke('role_player', request, signal),
+    (request, attempt) =>
+      completions.invoke('role_player', request, signal, attempt),
     {
+      ...retryOptions,
       redactionSecrets: completions.secrets,
+      onRetryDecision: completions.recordRetryDecision,
       ...(waitBeforeCompletionRetry === undefined
         ? {}
         : {
@@ -895,10 +982,15 @@ async function executeInteraction(
     ),
     avaAudit: conversation.avaAudit,
     failure,
+    toolResultRedactions,
   });
 }
 
-function snapshotAgentTurn(turn: AgentTurn): AgentTurn {
+function snapshotAgentTurn(
+  turn: AgentTurn,
+  secrets: readonly string[],
+  resultBudget: { remaining: number },
+): { turn: AgentTurn; toolResultRedactions: number } {
   if (
     !turn ||
     typeof turn.text !== 'string' ||
@@ -915,17 +1007,54 @@ function snapshotAgentTurn(turn: AgentTurn): AgentTurn {
     if (
       !call ||
       !isSafeToolMetadata(call.name) ||
-      (call.id !== undefined && !isSafeToolMetadata(call.id))
+      (call.id !== undefined && !isSafeToolMetadata(call.id)) ||
+      (call.result !== undefined && !isValidToolResult(call.result))
     ) {
       throw new TypeError('Agent returned an invalid tool call.');
     }
   }
-  return Object.freeze({
-    text: turn.text,
-    sessionId: turn.sessionId,
-    toolCalls: snapshotAgentToolCalls(turn.toolCalls),
-    ...(turn.costUsd === undefined ? {} : { costUsd: turn.costUsd }),
+  let toolResultRedactions = 0;
+  const toolCalls = turn.toolCalls.map((call) => {
+    if (call.result === undefined) return call;
+    // Only Forge decides `truncated`, so adapter-supplied values are dropped.
+    const { content, isError, omission } = call.result;
+    const observed = {
+      ...(isError === undefined ? {} : { isError }),
+      ...(omission === undefined ? {} : { omission }),
+    };
+    if (content === undefined) return { ...call, result: observed };
+    const redacted = redactSecrets(content, secrets);
+    toolResultRedactions += redacted.replacements;
+    const result = boundToolResult(
+      { ...observed, content: redacted.value },
+      Math.min(MAX_TOOL_RESULT_CODE_UNITS, resultBudget.remaining),
+    );
+    resultBudget.remaining -= result.content?.length ?? 0;
+    return { ...call, result };
   });
+  return {
+    turn: Object.freeze({
+      text: turn.text,
+      sessionId: turn.sessionId,
+      toolCalls: snapshotAgentToolCalls(toolCalls),
+      ...(turn.costUsd === undefined ? {} : { costUsd: turn.costUsd }),
+    }),
+    toolResultRedactions,
+  };
+}
+
+function isValidToolResult(result: unknown): boolean {
+  if (result === null || typeof result !== 'object') return false;
+  const { content, isError, omission } = result as Record<string, unknown>;
+  return (
+    (content === undefined || typeof content === 'string') &&
+    (isError === undefined || typeof isError === 'boolean') &&
+    (omission === undefined ||
+      omission === 'non_text_content' ||
+      omission === 'not_completed' ||
+      omission === 'output_unavailable') &&
+    (content !== undefined || omission !== undefined)
+  );
 }
 
 function resolveSessionId(
@@ -1094,6 +1223,15 @@ function assertExecutablePlan(plan: ResolvedRunPlanV1): void {
   }
   // Defensive JSON/canonicalization check before any credential or runtime use.
   serializeResolvedRunPlan(plan);
+  const judge = plan.evaluation.judge;
+  if (judge?.candidates !== undefined) {
+    const issue = samplingResultBudgetIssue(
+      plan.evaluation.judging_criteria.length,
+      judge.candidates,
+    );
+    if (issue !== undefined)
+      throw new ForgeExecutionError('invalid_plan', 'preflight', issue);
+  }
 }
 
 function preflightRuntime(
@@ -1604,10 +1742,11 @@ class ReadonlyMapSnapshot<Key, Value> implements ReadonlyMap<Key, Value> {
 function redactNormalizedTrajectory(
   evidence: NormalizedTrajectory,
   secrets: readonly string[],
+  priorReplacements = 0,
 ): { evidence: NormalizedTrajectory; replacements: number } {
   const redacted = redactSecrets(evidence, secrets);
   return {
-    replacements: redacted.replacements,
+    replacements: priorReplacements + redacted.replacements,
     evidence: parseNormalizedTrajectory(redacted.value),
   };
 }
@@ -1670,6 +1809,9 @@ function buildInteractionArtifact(
     tool_calls: turn.toolCalls.map((call) => ({
       ...(call.id === undefined ? {} : { id: call.id }),
       name: call.name,
+      ...(call.result === undefined
+        ? {}
+        : { result: interactionToolResult(call.result) }),
       ...(call.input === undefined ? {} : { input: jsonValue(call.input) }),
     })),
   }));
@@ -1715,7 +1857,8 @@ function redactInteractionArtifact(
   artifact: InteractionArtifactV1,
   secrets: readonly string[],
 ): InteractionArtifactV1 {
-  return parseInteractionArtifact(redactSecrets(artifact, secrets).value, {
+  const redacted = redactSecrets(artifact, secrets).value;
+  return parseInteractionArtifact(redacted, {
     forgeVersion: FORGE_VERSION,
   });
 }
@@ -1929,6 +2072,7 @@ function buildResult(input: {
   runtime: SealedRuntime;
   interaction: ExecutedInteraction;
   completionCalls: readonly CompletionCallSummaryV1[];
+  completionCallTotals: CompletionCallTotalsV1;
   evidence: NormalizedTrajectory;
   redactionCount: number;
   evaluation: EvaluationResultV1;
@@ -1973,6 +2117,7 @@ function buildResult(input: {
       cost_usd: input.interaction.totalCostUsd,
     },
     completion_calls: input.completionCalls.map((call) => ({ ...call })),
+    completion_call_totals: input.completionCallTotals,
     interaction: {
       mode: input.input.plan.interaction.mode,
       turn_count: input.interaction.turns.length,

@@ -79,6 +79,14 @@ try {
       import packageMetadata from '@stripe/forge/package.json' with {type: 'json'};
 
       assert.equal(typeof forge.executeEval, 'function');
+      const listingWorkspace = testing.createMemoryWorkspace({
+        'node_modules/pkg/index.js': 'dependency', 'app.ts': 'source', 'z.ts': 'source',
+      }).readonly;
+      await assert.rejects(listingWorkspace.listFiles({maxEntries: 1, excludeDirectoryNames: ['node_modules']}), (error) => {
+        assert.ok(error instanceof forge.WorkspaceEntryLimitError);
+        assert.deepEqual(error.entries.map(({path}) => path), ['app.ts']);
+        return true;
+      });
       assert.equal(forge.FORGE_VERSION, packageMetadata.version);
       assert.deepEqual(forge.FORGE_BUILD_IDENTITY, ${JSON.stringify(packagedBuildIdentity)});
       assert.equal(Object.isFrozen(forge.FORGE_BUILD_IDENTITY), true);
@@ -154,6 +162,8 @@ try {
       for (const removed of ['@stripe/forge/campaign', '@stripe/forge/campaign/cli']) {
         await assert.rejects(import(removed), {code: 'ERR_PACKAGE_PATH_NOT_EXPORTED'});
       }
+      assert.equal(typeof forge.CompletionInvocationError, 'function');
+      assert.equal(forge.MAX_COMPLETION_CALL_SUMMARIES, 1024);
       assert.equal(typeof regrade.regradeCompletedRun, 'function');
       assert.equal(typeof regrade.regradeExperimentRun, 'function');
       assert.equal(typeof regrade.judgeInputFromSavedRun, 'function');

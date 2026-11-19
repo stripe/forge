@@ -5,6 +5,10 @@ import * as rootExports from './index.ts';
 
 import {
   type AgentAdapter,
+  type CompletionCallTotalsV1,
+  CompletionInvocationError,
+  type CompletionSubattemptRecordV1,
+  type CompletionTransportObservation,
   createArtifactStore,
   createForgeEngine,
   createJudgeTranscriptProjection,
@@ -27,6 +31,7 @@ import {
   JUDGE_TRANSCRIPT_SOURCE,
   JUDGE_TRANSCRIPT_TRAJECTORY_SCOPE,
   type JudgeEvidenceV1,
+  MAX_COMPLETION_CALL_SUMMARIES,
   MAX_CRITERION_JUDGE_PROMPT_BYTES,
   normalizeEnvironmentSpecification,
   parseAgentPluginInstallationReceipt,
@@ -41,6 +46,7 @@ import {
   resolveManifestCaseIdFromFile,
   resolveRunPlan,
   selectJudgeEvidence,
+  WorkspaceEntryLimitError,
 } from './index.ts';
 
 describe('@stripe/forge package root', () => {
@@ -84,6 +90,7 @@ describe('@stripe/forge package root', () => {
   });
 
   it('exports the engine, wire model, persistence, and composition contracts', () => {
+    assert.equal(typeof WorkspaceEntryLimitError, 'function');
     for (const removed of [
       'BENCHMARK_SCHEMA_VERSION',
       'RESOLVED_RUN_PLAN_SCHEMA_VERSION',
@@ -100,6 +107,8 @@ describe('@stripe/forge package root', () => {
     ]) {
       assert.equal(removed in rootExports, false);
     }
+    assert.equal(typeof CompletionInvocationError, 'function');
+    assert.equal(MAX_COMPLETION_CALL_SUMMARIES, 1024);
     assert.equal(typeof FORGE_VERSION, 'string');
     assert.equal(FORGE_BUILD_IDENTITY.version, FORGE_VERSION);
     assert.equal(Object.isFrozen(FORGE_BUILD_IDENTITY), true);
@@ -150,6 +159,9 @@ describe('@stripe/forge package root', () => {
 
     const _acceptsPublicContracts = (
       _agent: AgentAdapter,
+      _transport: CompletionTransportObservation,
+      _subattempt: CompletionSubattemptRecordV1,
+      _totals: CompletionCallTotalsV1,
       _runtime: RuntimeAdapter,
       _composition: ForgeComposition,
       _judgeEvidence: JudgeEvidenceV1,
