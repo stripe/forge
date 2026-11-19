@@ -65,17 +65,23 @@ const candidates = [
   },
 ];
 
-async function run(judge: JudgeModelRefV1, reply: unknown) {
+async function run(judge: JudgeModelRefV1, reply: unknown, criteria = 1) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'forge-sampling-'));
   roots.push(root);
   const completion = createScriptedCompletionProvider({
     id: model.provider,
-    responses: [JSON.stringify(reply)],
+    responses: Array.from({ length: criteria }, () => JSON.stringify(reply)),
   });
   const agent = createScriptedAgentAdapter();
   const completed = await executeEval({
     runId: 'sampling-judge',
-    plan: createTestResolvedRunPlan({ judgingCriteria: ['Answers.'], judge }),
+    plan: createTestResolvedRunPlan({
+      judgingCriteria: Array.from(
+        { length: criteria },
+        (_, index) => `Answers ${index}.`,
+      ),
+      judge,
+    }),
     composition: {
       runtime: createFakeRuntimeAdapter().adapter,
       agents: new Map([[agent.adapter.id, agent.adapter]]),
@@ -144,6 +150,78 @@ describe('experiment-selected verbalized-sampling judge', () => {
     assert.ok(
       request.systemPrompt!.includes(renderTrajectoryCaptureStatus(warnings)),
     );
+  });
+
+  it('saves a published-size sampling result: 18 criteria, 5 long candidates', async () => {
+    const long = candidates.map((candidate) => ({
+      ...candidate,
+      reading: `${candidate.reading} ${'r'.repeat(1000)}`,
+      rationale: `${candidate.rationale} ${'x'.repeat(1000)}`,
+    }));
+    const { completed, verified } = await run(
+      { ...model, mode: 'verbalized-sampling', candidates: 5 },
+      { answers: { criterion: { type: 'choice', candidates: long } } },
+      18,
+    );
+    assert.equal(verified.result.evaluation.judging_criteria.length, 18);
+    assert.deepEqual(verified.result, completed.result);
+  });
+
+  it('rejects before any judge request when the candidates cannot be saved', async () => {
+    await assert.rejects(
+      run(
+        { ...model, mode: 'verbalized-sampling', candidates: 10 },
+        { answers: { criterion: { type: 'choice', candidates } } },
+        18,
+      ),
+      { code: 'invalid_plan', phase: 'preflight' },
+    );
+  });
+
+  it('rejects a sampling run whose result drops or alters its audit records', async () => {
+    const judge: JudgeModelRefV1 = {
+      ...model,
+      mode: 'verbalized-sampling',
+      candidates: 5,
+    };
+    const { completed } = await run(judge, {
+      answers: { criterion: { type: 'choice', candidates } },
+    });
+    const file = path.join(completed.location, 'result.json');
+    const original = await fs.readFile(file, 'utf8');
+    type Saved = {
+      evaluation: {
+        judging_criteria: Record<string, unknown>[];
+        evidence_warnings?: unknown;
+      };
+    };
+    const tamper = async (edit: (result: Saved) => void) => {
+      const result = JSON.parse(original) as Saved;
+      edit(result);
+      await fs.writeFile(file, JSON.stringify(result));
+      try {
+        await verifyCompletedRun(completed.location);
+      } finally {
+        await fs.writeFile(file, original);
+      }
+    };
+    await verifyCompletedRun(completed.location);
+    const edits: ((result: Saved) => void)[] = [
+      (r) => {
+        delete r.evaluation.judging_criteria[0]!.decision;
+      },
+      (r) => {
+        delete r.evaluation.judging_criteria[0]!.evidence_warnings_ref;
+        delete r.evaluation.evidence_warnings;
+      },
+      (r) => {
+        delete r.evaluation.judging_criteria[0]!.evidence_warnings_ref;
+      },
+      (r) => {
+        r.evaluation.evidence_warnings = [];
+      },
+    ];
+    for (const edit of edits) await assert.rejects(tamper(edit));
   });
 
   it('keeps the default judge and its saved shape when no method is selected', async () => {

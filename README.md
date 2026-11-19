@@ -486,7 +486,7 @@ results/experiments/<experiment-run-id>/
 | `plan.json` | Resolved input for one eval run. |
 | `setup.json` | Ordered, bounded setup receipts. |
 | `trajectory.json` | Normalized, credential-redacted ATIF transcript. |
-| `interaction.json` | Turn history and stop reason, including Ava's private audit data. |
+| `interaction.json` | Turn history, tool calls with bounded results, and stop reason, including Ava's private audit data. |
 
 For the first experiment, print its evaluation:
 
@@ -715,7 +715,9 @@ for the same judge, method, and committed result, so an interrupted regrade can
 be continued. An output that already holds regrades from another judge or method
 reports those runs as failed instead of mixing them. Only one regrade can write to an
 output at a time: a second concurrent invocation fails, naming the output,
-instead of interleaving its results.
+instead of interleaving its results. A fatal worker failure stops new scheduling and
+requests cancellation of in-flight judging. The invocation waits for every
+worker to settle before releasing the output lock and reporting that failure.
 
 Deterministic file checks are not re-run, because the workspace is gone
 after a run; each regrade keeps the run's original check results. The judge
