@@ -873,88 +873,94 @@ describe('executeEval', () => {
     },
   );
 
-  it.each(['static', 'selection'] as const)('persists a %s preflight metadata snapshot without replacing custom adapter versions', async (source) => {
-    const fixture = await executionFixture();
-    const store = createArtifactStore({
-      root: path.join(fixture.root, 'artifacts'),
-    });
-    const composition = fixture.composition(store);
-    const agent = composition.agents.get('claude-code')!;
-    const metadata = {
-      endpoint_mode: 'custom' as const,
-      layout_mode: 'custom' as 'default' | 'custom',
-    };
-    const configuredAgent: AgentAdapter = {
-      ...agent,
-      ...(source === 'static'
-        ? { metadata }
-        : {
-            metadata: {
-              endpoint_mode: 'default' as const,
-              layout_mode: 'default' as const,
-            },
-            metadataForSelection(selection) {
-              assert.deepEqual(selection, fixture.plan.agent);
-              assert.deepEqual(fixture.calls, []);
-              return metadata;
+  it.each(['static', 'selection'] as const)(
+    'persists a %s preflight metadata snapshot without replacing custom adapter versions',
+    async (source) => {
+      const fixture = await executionFixture();
+      const store = createArtifactStore({
+        root: path.join(fixture.root, 'artifacts'),
+      });
+      const composition = fixture.composition(store);
+      const agent = composition.agents.get('claude-code')!;
+      const metadata = {
+        endpoint_mode: 'custom' as const,
+        layout_mode: 'custom' as 'default' | 'custom',
+      };
+      const configuredAgent: AgentAdapter = {
+        ...agent,
+        ...(source === 'static'
+          ? { metadata }
+          : {
+              metadata: {
+                endpoint_mode: 'default' as const,
+                layout_mode: 'default' as const,
+              },
+              metadataForSelection(selection) {
+                assert.deepEqual(selection, fixture.plan.agent);
+                assert.deepEqual(fixture.calls, []);
+                return metadata;
+              },
+            }),
+        async prepare(context) {
+          metadata.layout_mode = 'default';
+          await agent.prepare(context);
+        },
+      };
+      const completed = await executeEval({
+        runId: 'metadata-snapshot',
+        plan: fixture.plan,
+        composition: {
+          ...composition,
+          agents: new Map([[agent.id, configuredAgent]]),
+        },
+      });
+      assert.equal(completed.result.agent.adapter_version, 'test-adapter');
+      assert.deepEqual(completed.result.agent.metadata, {
+        endpoint_mode: 'custom',
+        layout_mode: 'custom',
+      });
+      assert.equal(
+        Object.hasOwn(completed.result.evidence, 'normalization_version'),
+        false,
+      );
+      assert.deepEqual(
+        (await verifyCompletedRun(completed.location)).result.agent.metadata,
+        completed.result.agent.metadata,
+      );
+    },
+  );
+
+  it.each(['static', 'selection'] as const)(
+    'rejects undeclared %s adapter metadata before resolving credentials or allocating a runtime',
+    async (source) => {
+      const fixture = await executionFixture();
+      const composition = fixture.composition(inertStore());
+      const agent = composition.agents.get('claude-code')!;
+      const metadata = {
+        endpoint_mode: 'custom',
+        layout_mode: 'default',
+        endpoint: 'https://private.example.com',
+      };
+      const configuredAgent = {
+        ...agent,
+        ...(source === 'static'
+          ? { metadata }
+          : { metadataForSelection: () => metadata }),
+      } as AgentAdapter;
+      assert.throws(
+        () =>
+          preflightEval({
+            plan: fixture.plan,
+            composition: {
+              ...composition,
+              agents: new Map([[agent.id, configuredAgent]]),
             },
           }),
-      async prepare(context) {
-        metadata.layout_mode = 'default';
-        await agent.prepare(context);
-      },
-    };
-    const completed = await executeEval({
-      runId: 'metadata-snapshot',
-      plan: fixture.plan,
-      composition: {
-        ...composition,
-        agents: new Map([[agent.id, configuredAgent]]),
-      },
-    });
-    assert.equal(completed.result.agent.adapter_version, 'test-adapter');
-    assert.deepEqual(completed.result.agent.metadata, {
-      endpoint_mode: 'custom',
-      layout_mode: 'custom',
-    });
-    assert.equal(
-      Object.hasOwn(completed.result.evidence, 'normalization_version'),
-      false,
-    );
-    assert.deepEqual(
-      (await verifyCompletedRun(completed.location)).result.agent.metadata,
-      completed.result.agent.metadata,
-    );
-  });
-
-  it.each(['static', 'selection'] as const)('rejects undeclared %s adapter metadata before resolving credentials or allocating a runtime', async (source) => {
-    const fixture = await executionFixture();
-    const composition = fixture.composition(inertStore());
-    const agent = composition.agents.get('claude-code')!;
-    const metadata = {
-      endpoint_mode: 'custom',
-      layout_mode: 'default',
-      endpoint: 'https://private.example.com',
-    };
-    const configuredAgent = {
-      ...agent,
-      ...(source === 'static'
-        ? { metadata }
-        : { metadataForSelection: () => metadata }),
-    } as AgentAdapter;
-    assert.throws(
-      () =>
-        preflightEval({
-          plan: fixture.plan,
-          composition: {
-            ...composition,
-            agents: new Map([[agent.id, configuredAgent]]),
-          },
-        }),
-      ForgeExecutionError,
-    );
-    assert.deepEqual(fixture.calls, []);
-  });
+        ForgeExecutionError,
+      );
+      assert.deepEqual(fixture.calls, []);
+    },
+  );
 
   it('runs the shared lifecycle, redacts credentials, and atomically commits', async () => {
     const fixture = await executionFixture({ nativeArtifact: true });

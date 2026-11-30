@@ -426,7 +426,7 @@ async function fixture(
       if (options.agentCommand) return options.agentCommand(call);
       const response = options.respond
         ? await options.respond(call)
-        : options.responses?.[turns.length] ?? 'Completed the answer.';
+        : (options.responses?.[turns.length] ?? 'Completed the answer.');
       const prompt = call.argv.at(-1)!;
       turns.push({ prompt, response });
       const run = runtime.runs[0]!;
@@ -549,11 +549,13 @@ describe('Codex engine integration', () => {
     });
     const hostResponses = [
       {
-        user_needs: [{
-          description: 'Create the answer',
-          acceptance: 'The answer exists.',
-          status: 'remaining',
-        }],
+        user_needs: [
+          {
+            description: 'Create the answer',
+            acceptance: 'The answer exists.',
+            status: 'remaining',
+          },
+        ],
         message: 'Create answer.txt.',
       },
       { remaining_need_ids: [], message: '' },
@@ -581,22 +583,28 @@ describe('Codex engine integration', () => {
           ? 'Completed the answer.'
           : JSON.stringify(hostResponses.shift());
       response.writeHead(200, { 'content-type': 'application/json' });
-      response.end(JSON.stringify({
-        object: 'response',
-        status: 'completed',
-        output: [{
-          type: 'message',
-          role: 'assistant',
-          content: [{ type: 'output_text', text }],
-        }],
-        usage: {
-          input_tokens: 10,
-          output_tokens: 5,
-          input_tokens_details: { cached_tokens: 0 },
-        },
-      }));
+      response.end(
+        JSON.stringify({
+          object: 'response',
+          status: 'completed',
+          output: [
+            {
+              type: 'message',
+              role: 'assistant',
+              content: [{ type: 'output_text', text }],
+            },
+          ],
+          usage: {
+            input_tokens: 10,
+            output_tokens: 5,
+            input_tokens_details: { cached_tokens: 0 },
+          },
+        }),
+      );
     });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     try {
       const test = await fixture(plan, {
@@ -604,47 +612,59 @@ describe('Codex engine integration', () => {
         // The existing e2e harness fakes the CLI command transport, but uses a
         // real loopback HTTP request derived from the adapter's generated argv.
         async respond(call) {
-          const config = Object.fromEntries(call.argv.flatMap((value, index) => {
-            if (value !== '-c') return [];
-            const entry = call.argv[index + 1]!;
-            const split = entry.indexOf('=');
-            return [[entry.slice(0, split), JSON.parse(entry.slice(split + 1))]];
-          }));
+          const config = Object.fromEntries(
+            call.argv.flatMap((value, index) => {
+              if (value !== '-c') return [];
+              const entry = call.argv[index + 1]!;
+              const split = entry.indexOf('=');
+              return [
+                [entry.slice(0, split), JSON.parse(entry.slice(split + 1))],
+              ];
+            }),
+          );
           assert.equal(config['model_providers.forge.wire_api'], 'responses');
           assert.equal(
             config['model_providers.forge.requires_openai_auth'],
             false,
           );
-          const key = test.runtime.runs[0]!.input.environment.credentials![
-            config['model_providers.forge.env_key']
-          ]!.value;
-          const response = await fetch(`${config['model_providers.forge.base_url']}/responses`, {
-            method: 'POST',
-            headers: {
-              authorization: `Bearer ${key}`,
-              'content-type': 'application/json',
+          const key =
+            test.runtime.runs[0]!.input.environment.credentials![
+              config['model_providers.forge.env_key']
+            ]!.value;
+          const response = await fetch(
+            `${config['model_providers.forge.base_url']}/responses`,
+            {
+              method: 'POST',
+              headers: {
+                authorization: `Bearer ${key}`,
+                'content-type': 'application/json',
+              },
+              body: JSON.stringify({
+                model: call.argv[call.argv.indexOf('--model') + 1],
+                input: [{ role: 'user', content: call.argv.at(-1) }],
+                store: false,
+              }),
             },
-            body: JSON.stringify({
-              model: call.argv[call.argv.indexOf('--model') + 1],
-              input: [{ role: 'user', content: call.argv.at(-1) }],
-              store: false,
-            }),
-          });
-          const body = await response.json() as {
+          );
+          const body = (await response.json()) as {
             output: Array<{ content: Array<{ text: string }> }>;
           };
           return body.output[0]!.content[0]!.text;
         },
         stdout: (response) => {
           const records = stream(response).split('\n');
-          records.splice(1, 0, JSON.stringify({
-            type: 'item.completed',
-            item: {
-              id: 'item_0',
-              type: 'error',
-              message: `Model metadata for \`${named.model}\` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.`,
-            },
-          }));
+          records.splice(
+            1,
+            0,
+            JSON.stringify({
+              type: 'item.completed',
+              item: {
+                id: 'item_0',
+                type: 'error',
+                message: `Model metadata for \`${named.model}\` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.`,
+              },
+            }),
+          );
           return records.join('\n');
         },
       });
@@ -680,13 +700,15 @@ describe('Codex engine integration', () => {
       assert.equal(verified.result.agent.metadata!.endpoint_mode, 'custom');
       assert.equal(verified.result.agent.usage!.input_tokens, 10);
       assert.equal(
-        verified.result.completion_calls.filter((call) => call.purpose === 'role_player')
-          .length,
+        verified.result.completion_calls.filter(
+          (call) => call.purpose === 'role_player',
+        ).length,
         2,
       );
       assert.equal(
-        verified.result.completion_calls.filter((call) => call.purpose === 'judge')
-          .length,
+        verified.result.completion_calls.filter(
+          (call) => call.purpose === 'judge',
+        ).length,
         1,
       );
       assert.equal(hostResponses.length, 0);
@@ -721,7 +743,7 @@ describe('Codex engine integration', () => {
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve, reject) =>
-        server.close((error) => error ? reject(error) : resolve()),
+        server.close((error) => (error ? reject(error) : resolve())),
       );
     }
   });

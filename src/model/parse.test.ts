@@ -247,8 +247,9 @@ describe('public benchmark parsing', () => {
       model: 'openai/gpt-6.2-sol',
     };
     assert.deepEqual(
-      getMatrixGroups(parse(codex, { ...codex, endpoint: 'openrouter' }).matrix)[0]!
-        .agents.map(({ endpoint }) => endpoint),
+      getMatrixGroups(
+        parse(codex, { ...codex, endpoint: 'openrouter' }).matrix,
+      )[0]!.agents.map(({ endpoint }) => endpoint),
       [undefined, 'openrouter'],
     );
     assert.throws(

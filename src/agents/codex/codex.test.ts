@@ -348,7 +348,9 @@ http_headers={"X-Wrong"="synthetic-secret"}
     // Adapter configuration is snapshotted; host mutation cannot reroute a run.
     endpoints.openrouter.baseUrl = 'https://changed.example/v1';
     endpoints.openrouter.credential = 'changed.key';
-    const requirements = test.adapter.requirements(test.sessionContext.selection);
+    const requirements = test.adapter.requirements(
+      test.sessionContext.selection,
+    );
     assert.deepEqual(requirements.environment.credentials, {
       CODEX_API_KEY: { reference: 'codex.endpoint.openrouter.api-key' },
     });
@@ -405,8 +407,10 @@ http_headers={"X-Wrong"="synthetic-secret"}
       createCodexAdapter().metadata,
     );
     assert.equal(
-      defaultRouting.metadataForSelection!({ ...selection, endpoint: 'openrouter' })
-        .endpoint_mode,
+      defaultRouting.metadataForSelection!({
+        ...selection,
+        endpoint: 'openrouter',
+      }).endpoint_mode,
       'custom',
     );
   });

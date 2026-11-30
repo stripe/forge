@@ -94,8 +94,9 @@ describe('Codex endpoint host mapping', () => {
             : {}),
         });
         const codex = composition.agents.get('codex')!;
-        const reference = codex.requirements(selection).environment
-          .credentials!.CODEX_API_KEY!.reference;
+        const reference =
+          codex.requirements(selection).environment.credentials!.CODEX_API_KEY!
+            .reference;
         assert.equal(reference, 'codex.endpoint.openrouter.api-key');
         assert.equal(
           await composition.credentialResolver.resolve(reference, scope),
@@ -118,7 +119,10 @@ describe('Codex endpoint host mapping', () => {
           'default-agent-key',
         );
         const host = (
-          composition.completionProviders as ReadonlyMap<string, CompletionProvider>
+          composition.completionProviders as ReadonlyMap<
+            string,
+            CompletionProvider
+          >
         ).get('openai')!;
         for (const purpose of ['judge', 'role_player'] as const) {
           const model = { provider: 'openai', model: 'gpt-6.1-sol' };
@@ -126,10 +130,13 @@ describe('Codex endpoint host mapping', () => {
             host.probeModel!({ model, purpose }).endpoint,
             'https://host.example/v1/responses',
           );
-          const key = host.requirements({ model, purpose }).credentials
-            .apiKey!.reference;
+          const key = host.requirements({ model, purpose }).credentials.apiKey!
+            .reference;
           assert.equal(
-            await composition.credentialResolver.resolve(key, { ...scope, purpose }),
+            await composition.credentialResolver.resolve(key, {
+              ...scope,
+              purpose,
+            }),
             'host-key',
           );
         }
