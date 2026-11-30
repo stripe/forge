@@ -10,6 +10,7 @@ import {
 } from '../../contracts/credentials.ts';
 import { FORGE_CODEX_VERSION } from '../../runtime/docker/assets.ts';
 import { FORGE_VERSION } from '../../version.ts';
+import type { CodexMcpServerDeclarations } from '../pluginMcp.ts';
 import { loadCodexEvidence, loadCodexNativeArtifact } from './evidence.ts';
 import {
   assertCodexRuntimeLayout,
@@ -57,6 +58,9 @@ export function createCodexAdapter(
     }
   }
   const layout = resolveCodexLayout(options.layout);
+  // executeEval shares one signal across setup and interaction. Keep declarations
+  // in host memory for that run, independent of writable state and container swaps.
+  const mcpDeclarations = new WeakMap<AbortSignal, CodexMcpServerDeclarations>();
   const baseUrl = validateBaseUrl(
     options.baseUrl ?? 'https://api.openai.com/v1',
   );
@@ -137,6 +141,7 @@ export function createCodexAdapter(
       adapterId: id,
       executable,
       layout,
+      mcpDeclarations,
     }),
     requirements,
     evidenceIdentity(selection) {
@@ -187,7 +192,10 @@ export function createCodexAdapter(
               context.runtime.stateDirectories.get(CODEX_HOME_STATE_ID);
             if (!home)
               throw new TypeError('Codex run-owned state is unavailable.');
-            await prepareCodexPluginConfiguration(home);
+            await prepareCodexPluginConfiguration(
+              home,
+              mcpDeclarations.get(context.signal),
+            );
             const automation = context.selection.hook_trust === 'automation';
             const result = await context.runtime.commands.agent.run(
               [

@@ -20,9 +20,12 @@ const MAX_ENTRIES = 10_000;
 /** Preserve native plugin/hook state; never inherit provider or auth settings. */
 export async function prepareCodexPluginConfiguration(
   home: MutableWorkspace,
+  declarations: CodexMcpServerDeclarations = {},
 ): Promise<void> {
   const config = await readSanitizedConfiguration(home);
-  if (config) await writeConfiguration(home, config);
+  if (config || Object.keys(declarations).length) {
+    await writeConfiguration(home, withDeclaredMcpServers(config, declarations));
+  }
 }
 
 /**
@@ -32,12 +35,10 @@ export async function prepareCodexPluginConfiguration(
 export async function declareCodexMcpServers(
   home: MutableWorkspace,
   servers: CodexMcpServerDeclarations,
-): Promise<void> {
-  const config = (await readSanitizedConfiguration(home)) ?? {
-    marketplaces: {},
-    plugins: {},
-  };
-  const mcpServers = { ...config.mcp_servers };
+  declarations: CodexMcpServerDeclarations = {},
+): Promise<CodexMcpServerDeclarations> {
+  const config = await readSanitizedConfiguration(home);
+  const mcpServers: Record<string, CodexMcpServerConfig> = { ...declarations };
   for (const [name, server] of Object.entries(servers)) {
     if (!isSafeSimpleIdentifier(name) || !server || !safeMcpServer(server))
       invalid();
@@ -53,12 +54,10 @@ export async function declareCodexMcpServers(
       throw new Error(
         'Codex MCP server conflicts with an existing declaration of the same name.',
       );
-    mcpServers[name] = { ...server };
+    mcpServers[name] = Object.freeze({ ...server });
   }
-  await writeConfiguration(home, {
-    ...config,
-    ...(Object.keys(mcpServers).length ? { mcp_servers: mcpServers } : {}),
-  });
+  await writeConfiguration(home, withDeclaredMcpServers(config, mcpServers));
+  return Object.freeze(mcpServers);
 }
 
 type SanitizedConfiguration = {
@@ -68,6 +67,20 @@ type SanitizedConfiguration = {
   readonly hooks?: { state: Record<string, Record<string, boolean | string>> };
   readonly mcp_servers?: Record<string, CodexMcpServerConfig>;
 };
+
+function withDeclaredMcpServers(
+  config: SanitizedConfiguration | undefined,
+  declarations: CodexMcpServerDeclarations,
+): SanitizedConfiguration {
+  const { mcp_servers: _discarded, ...native } = config ?? {
+    marketplaces: {},
+    plugins: {},
+  };
+  return {
+    ...native,
+    ...(Object.keys(declarations).length ? { mcp_servers: declarations } : {}),
+  };
+}
 
 async function writeConfiguration(
   home: MutableWorkspace,

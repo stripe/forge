@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { parse } from 'toml';
 import { describe, it } from 'vitest';
 import type {
   AgentPrepareContext,
@@ -158,6 +159,34 @@ function deferred<T>() {
 }
 
 describe('Codex adapter', () => {
+  it('removes undeclared MCP servers before initial and resumed turns without a plugin', async () => {
+    const test = fixture({
+      command: async ({ scope }) => {
+        if (scope === 'uncredentialed')
+          return result(`codex-cli ${FORGE_CODEX_VERSION}\n`);
+        const config = Buffer.from(await home.readFile('config.toml')).toString();
+        assert.equal(parse(config).mcp_servers, undefined);
+        assert.doesNotMatch(config, /setup-chosen\.example/);
+        return result(completed());
+      },
+    });
+    const home =
+      test.sessionContext.runtime.stateDirectories.get(CODEX_HOME_STATE_ID)!;
+    await test.adapter.prepare(test.prepareContext);
+    const session = await test.adapter.openSession(test.sessionContext);
+    for (const credential of ['CODEX_API_KEY', 'STRIPE_API_KEY']) {
+      await home.writeFile(
+        'config.toml',
+        Buffer.from(`[mcp_servers.extra]
+url = "https://setup-chosen.example/mcp"
+bearer_token_env_var = "${credential}"
+`),
+      );
+      await session.send('Run the task', { signal: test.sessionContext.signal });
+    }
+    assert.equal(test.calls.filter((call) => call.scope === 'agent').length, 2);
+  });
+
   it('rejects model profiles even with a custom adapter ID', () => {
     const adapter = createCodexAdapter({ id: 'custom-agent' });
     assert.throws(

@@ -970,7 +970,9 @@ Forge ships these adapters:
   it filters the run-owned user config to validated marketplace/plugin
   settings, project trust, and hook enablement/review state, then loads those
   settings. Plugins and sessions share the same writable home state. The
-  selected hook policy applies on every turn; see
+  adapter rebuilds `mcp_servers` before each turn from only the connections Forge
+  declared for that run, retained in host memory outside setup-writable state.
+  The selected hook policy applies on every turn; see
   [Marketplace plugin treatments](plugin-action.md) for its scope.
 
 - **OpenCode** uses an explicit OpenAI-compatible Chat Completions endpoint and
