@@ -7,7 +7,7 @@ import {
   safeSessionFailure,
 } from './evidenceDiagnostics.ts';
 
-it('stops an ATIF path at the first segment the converter does not write', () => {
+it('stops an ATIF path at the first segment that is not an ATIF field name', () => {
   assert.equal(
     safeAtifPath(['steps', 1, 'tool_calls', 0, 'arguments', 'private-key']),
     'steps.1.tool_calls.0.arguments',

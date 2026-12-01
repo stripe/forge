@@ -1,29 +1,6 @@
 import { AtifValidationError } from '../../atif/index.ts';
+import { ATIF_FIELD_NAMES } from '../../atif/schema.ts';
 import type { AgentNativeEvidenceWarning } from '../../contracts/agent.ts';
-
-const ATIF_FIELD_NAMES = new Set([
-  'agent',
-  'arguments',
-  'content',
-  'extra',
-  'function_name',
-  'message',
-  'model_name',
-  'name',
-  'observation',
-  'reasoning_content',
-  'results',
-  'schema_version',
-  'session_id',
-  'source',
-  'source_call_id',
-  'step_id',
-  'steps',
-  'timestamp',
-  'tool_call_id',
-  'tool_calls',
-  'version',
-]);
 
 export class ClaudeSessionLimitError extends Error {}
 export class ClaudeSessionIncompleteError extends Error {
@@ -75,7 +52,7 @@ export function safeSessionFailure(error: unknown): string {
 }
 
 // Tool-call arguments and extras carry native keys, so the path stops at the
-// first segment that is not a field this converter writes.
+// first segment that is not an ATIF field name.
 export function safeAtifPath(path: readonly (string | number)[]): string {
   const unsafeIndex = path.findIndex(
     (segment) => typeof segment === 'string' && !ATIF_FIELD_NAMES.has(segment),

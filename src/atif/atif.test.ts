@@ -11,6 +11,7 @@ import {
   parseNormalizedTrajectory,
   serializeAtifTrajectory,
 } from './index.ts';
+import { ATIF_FIELD_NAMES } from './schema.ts';
 
 function minimalTrajectory(): AtifTrajectoryV1_8 {
   return {
@@ -568,6 +569,36 @@ describe('parseAtifTrajectory', () => {
     left.value.push('changed');
     assert.deepEqual(right.value, ['original']);
     assert.deepEqual(shared.value, ['original']);
+  });
+});
+
+describe('ATIF_FIELD_NAMES', () => {
+  it('names every field the Claude Code converter writes', () => {
+    for (const field of [
+      'agent',
+      'arguments',
+      'content',
+      'extra',
+      'function_name',
+      'message',
+      'model_name',
+      'name',
+      'observation',
+      'reasoning_content',
+      'results',
+      'schema_version',
+      'session_id',
+      'source',
+      'source_call_id',
+      'step_id',
+      'steps',
+      'timestamp',
+      'tool_call_id',
+      'tool_calls',
+      'version',
+    ]) {
+      assert.ok(ATIF_FIELD_NAMES.has(field), field);
+    }
   });
 });
 
