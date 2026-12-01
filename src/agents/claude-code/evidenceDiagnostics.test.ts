@@ -12,6 +12,10 @@ it('stops an ATIF path at the first segment that is not an ATIF field name', () 
     safeAtifPath(['steps', 1, 'tool_calls', 0, 'arguments', 'private-key']),
     'steps.1.tool_calls.0.arguments',
   );
+  assert.equal(
+    safeAtifPath(['subagent_trajectories', 0, 'steps', 2, 'step_id']),
+    'subagent_trajectories.0.steps.2.step_id',
+  );
   assert.equal(safeAtifPath(['private-key']), 'trajectory');
 });
 

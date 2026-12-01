@@ -600,6 +600,26 @@ describe('ATIF_FIELD_NAMES', () => {
       assert.ok(ATIF_FIELD_NAMES.has(field), field);
     }
   });
+
+  it('names the fields of every ATIF object schema', () => {
+    for (const field of [
+      'subagent_trajectories',
+      'tool_definitions',
+      'is_copied_context',
+      'function_name',
+      'results',
+      'subagent_trajectory_ref',
+      'trajectory_path',
+      'cached_tokens',
+      'total_steps',
+      'type',
+      'text',
+      'media_type',
+      'duration_sec',
+    ]) {
+      assert.ok(ATIF_FIELD_NAMES.has(field), field);
+    }
+  });
 });
 
 describe('serializeAtifTrajectory', () => {
