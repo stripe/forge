@@ -1,32 +1,10 @@
 import { AtifValidationError } from '../../atif/index.ts';
 import { ATIF_FIELD_NAMES } from '../../atif/schema.ts';
-import type { AgentNativeEvidenceWarning } from '../../contracts/agent.ts';
-
-export class ClaudeSessionLimitError extends Error {}
-export class ClaudeSessionIncompleteError extends Error {
-  constructor(
-    message: string,
-    readonly location?: { line: number; kind: string },
-  ) {
-    super(message);
-  }
-}
-export class ClaudeSessionInvalidError extends Error {
-  constructor(
-    message: string,
-    readonly kind: string,
-    readonly line?: number,
-  ) {
-    super(message);
-  }
-}
-
-export function omittedValueWarning(
-  message: string,
-  line: number,
-): AgentNativeEvidenceWarning {
-  return { code: 'value_omitted', message, path: `line:${line}` };
-}
+import {
+  ClaudeSessionIncompleteError,
+  ClaudeSessionInvalidError,
+  ClaudeSessionLimitError,
+} from './evidenceErrors.ts';
 
 export function safeSessionFailure(error: unknown): string {
   if (error instanceof ClaudeSessionLimitError) {
@@ -53,7 +31,7 @@ export function safeSessionFailure(error: unknown): string {
 
 // Tool-call arguments and extras carry native keys, so the path stops at the
 // first segment that is not an ATIF field name.
-export function safeAtifPath(path: readonly (string | number)[]): string {
+function safeAtifPath(path: readonly (string | number)[]): string {
   const unsafeIndex = path.findIndex(
     (segment) => typeof segment === 'string' && !ATIF_FIELD_NAMES.has(segment),
   );

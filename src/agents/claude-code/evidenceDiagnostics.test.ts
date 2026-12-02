@@ -1,22 +1,33 @@
 import assert from 'node:assert/strict';
 import { it } from 'vitest';
 import {
-  ClaudeSessionInvalidError,
-  omittedValueWarning,
-  safeAtifPath,
-  safeSessionFailure,
-} from './evidenceDiagnostics.ts';
+  AtifValidationError,
+  type AtifValidationPath,
+} from '../../atif/index.ts';
+import { safeSessionFailure } from './evidenceDiagnostics.ts';
+import { ClaudeSessionInvalidError } from './evidenceErrors.ts';
+
+function atifFailureAt(path: AtifValidationPath): string {
+  return safeSessionFailure(
+    new AtifValidationError([
+      { code: 'schema_violation', path, message: 'private detail' },
+    ]),
+  );
+}
 
 it('stops an ATIF path at the first segment that is not an ATIF field name', () => {
   assert.equal(
-    safeAtifPath(['steps', 1, 'tool_calls', 0, 'arguments', 'private-key']),
-    'steps.1.tool_calls.0.arguments',
+    atifFailureAt(['steps', 1, 'tool_calls', 0, 'arguments', 'private-key']),
+    'Claude session evidence could not be normalized safely (ATIF validation failed at steps.1.tool_calls.0.arguments).',
   );
   assert.equal(
-    safeAtifPath(['subagent_trajectories', 0, 'steps', 2, 'step_id']),
-    'subagent_trajectories.0.steps.2.step_id',
+    atifFailureAt(['subagent_trajectories', 0, 'steps', 2, 'step_id']),
+    'Claude session evidence could not be normalized safely (ATIF validation failed at subagent_trajectories.0.steps.2.step_id).',
   );
-  assert.equal(safeAtifPath(['private-key']), 'trajectory');
+  assert.equal(
+    atifFailureAt(['private-key']),
+    'Claude session evidence could not be normalized safely (ATIF validation failed at trajectory).',
+  );
 });
 
 it('names the category, and the line when there is one', () => {
@@ -33,16 +44,5 @@ it('names the category, and the line when there is one', () => {
   assert.equal(
     safeSessionFailure(new Error('private detail')),
     'Claude session evidence could not be normalized safely.',
-  );
-});
-
-it('builds a value_omitted warning for a native line', () => {
-  assert.deepEqual(
-    omittedValueWarning('A Claude tool result had no content.', 4),
-    {
-      code: 'value_omitted',
-      message: 'A Claude tool result had no content.',
-      path: 'line:4',
-    },
   );
 });

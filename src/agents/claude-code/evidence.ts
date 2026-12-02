@@ -17,13 +17,12 @@ import type {
   AgentNativeEvidenceWarning,
 } from '../../contracts/agent.ts';
 import type { ReadonlyWorkspace } from '../../contracts/runtime.ts';
+import { safeSessionFailure } from './evidenceDiagnostics.ts';
 import {
   ClaudeSessionIncompleteError,
   ClaudeSessionInvalidError,
   ClaudeSessionLimitError,
-  omittedValueWarning,
-  safeSessionFailure,
-} from './evidenceDiagnostics.ts';
+} from './evidenceErrors.ts';
 import { isSafeSessionId } from './stream.ts';
 
 const MAX_SESSION_BYTES = 16 * 1024 * 1024;
@@ -563,6 +562,13 @@ function attachToolResults(
       results: [...(step.observation?.results ?? []), result],
     };
   }
+}
+
+function omittedValueWarning(
+  message: string,
+  line: number,
+): AgentNativeEvidenceWarning {
+  return { code: 'value_omitted', message, path: `line:${line}` };
 }
 
 function parseJsonl(raw: string, signal: AbortSignal): LocatedSessionRecord[] {
