@@ -2,6 +2,12 @@ import { ClaudeSessionIncompleteError } from './evidenceErrors.ts';
 import { plainRecord } from './recordShape.ts';
 import type { SessionRecord } from './sessionRecord.ts';
 
+/**
+ * The located incomplete-session error for a record, for the caller to throw.
+ *
+ * @param recordIndex - The record's 0-based line index in the session file; the error's line is 1-based.
+ * @returns A `ClaudeSessionIncompleteError` whose kind is a safe literal, never a native field value.
+ */
 export function incompleteRecord(
   record: SessionRecord,
   recordIndex: number,
