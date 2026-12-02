@@ -23,6 +23,9 @@ import {
   ClaudeSessionInvalidError,
   ClaudeSessionLimitError,
 } from './evidenceErrors.ts';
+import { incompleteRecord } from './incompleteRecord.ts';
+import { hasExactKeys, plainRecord } from './recordShape.ts';
+import type { SessionBlock, SessionRecord } from './sessionRecord.ts';
 import { isSafeSessionId } from './stream.ts';
 
 const MAX_SESSION_BYTES = 16 * 1024 * 1024;
@@ -82,34 +85,6 @@ interface BookkeepingOmission {
   firstLine: number;
 }
 type BookkeepingOmissions = Map<BookkeepingRecordType, BookkeepingOmission>;
-
-interface SessionBlock {
-  type?: string;
-  text?: string;
-  thinking?: string;
-  id?: string;
-  name?: string;
-  input?: unknown;
-  tool_use_id?: string;
-  content?: unknown;
-  is_error?: boolean;
-}
-
-interface SessionRecord {
-  type?: string;
-  subtype?: string;
-  source?: string;
-  timestamp?: string;
-  sessionId?: string;
-  session_id?: string;
-  isCompactSummary?: boolean;
-  isMeta?: boolean;
-  isSidechain?: boolean;
-  attachment?: unknown;
-  rendered?: unknown;
-  atis?: unknown;
-  message?: { content?: string | SessionBlock[] };
-}
 
 interface LocatedSessionRecord {
   record: SessionRecord;
@@ -1017,45 +992,6 @@ function hasOnlyKeys(
   return Object.keys(value).every((key) => allowed.has(key));
 }
 
-function incompleteRecord(
-  record: SessionRecord,
-  recordIndex: number,
-  message: string,
-): ClaudeSessionIncompleteError {
-  return new ClaudeSessionIncompleteError(message, {
-    line: recordIndex + 1,
-    kind: safeRecordKind(record),
-  });
-}
-
-/** Diagnostic labels are literals, never untrusted native field values. */
-function safeRecordKind(record: SessionRecord): string {
-  if (record.isCompactSummary === true) return 'compact summary';
-  if (record.subtype === 'compact_boundary') return 'system/compact_boundary';
-  if (record.type === 'attachment') {
-    const attachmentType = plainRecord(record.attachment)?.type;
-    switch (attachmentType) {
-      case 'hook_success':
-      case 'queued_command':
-      case 'session_context':
-      case 'prompt_snapshot':
-      case 'batching_reminder_sent':
-        return `attachment/${attachmentType}`;
-      default:
-        return 'attachment';
-    }
-  }
-  switch (record.type) {
-    case 'user':
-    case 'assistant':
-    case 'system':
-    case 'atis-latch':
-      return record.type;
-    default:
-      return 'unrecognized record';
-  }
-}
-
 function renderedAttachmentContent(value: unknown): string[] {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > MAX_RENDERED_ATTACHMENT_PARTS) {
@@ -1091,24 +1027,4 @@ function isPromptSnapshot(value: Readonly<Record<string, unknown>>): boolean {
       (Array.isArray(tools) &&
         tools.every((tool) => plainRecord(tool) !== undefined)))
   );
-}
-
-function hasExactKeys(
-  value: Readonly<Record<string, unknown>>,
-  expected: readonly string[],
-): boolean {
-  const actual = Object.keys(value);
-  return (
-    actual.length === expected.length &&
-    expected.every((key) => Object.hasOwn(value, key))
-  );
-}
-
-function plainRecord(value: unknown): Record<string, unknown> | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return undefined;
-  }
-  const prototype = Object.getPrototypeOf(value);
-  if (prototype !== Object.prototype && prototype !== null) return undefined;
-  return value as Record<string, unknown>;
 }
