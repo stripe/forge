@@ -25,6 +25,7 @@ import {
 } from './evidenceErrors.ts';
 import { incompleteRecord } from './incompleteRecord.ts';
 import { hasExactKeys, plainRecord } from './recordShape.ts';
+import { validateRecord } from './recordValidation.ts';
 import type { SessionBlock, SessionRecord } from './sessionRecord.ts';
 import { isSafeSessionId } from './stream.ts';
 
@@ -32,7 +33,6 @@ const MAX_SESSION_BYTES = 16 * 1024 * 1024;
 const MAX_SESSION_LINES = 100_000;
 const MAX_SESSION_LINE_BYTES = 1024 * 1024;
 const MAX_RENDERED_ATTACHMENT_PARTS = 64;
-const SAFE_ATTACHMENT_TYPE = /^[a-z][a-z0-9_-]{0,127}$/;
 const HOOK_ATTACHMENT_RECORD_KEYS = new Set([
   'attachment',
   'cwd',
@@ -48,19 +48,6 @@ const HOOK_ATTACHMENT_RECORD_KEYS = new Set([
   'uuid',
   'version',
 ]);
-const IGNORED_RECORD_TYPES = new Set([
-  'agent-name',
-  'ai-title',
-  'custom-title',
-  'file-history-snapshot',
-  'last-prompt',
-  'mode',
-  'permission-mode',
-  'pr-link',
-  'queue-operation',
-  'summary',
-]);
-const IGNORED_SYSTEM_SUBTYPES = new Set(['stop_hook_summary', 'turn_duration']);
 const OMITTED_ATTACHMENT_TYPES = new Set([
   'agent_listing_delta',
   'command_permissions',
@@ -230,31 +217,10 @@ function recordsToAtif(
   for (const [position, { record, line }] of records.entries()) {
     const recordIndex = line - 1;
     input.signal.throwIfAborted();
-    if (
-      record.isCompactSummary === true ||
-      record.subtype === 'compact_boundary'
-    ) {
-      throw incompleteRecord(
-        record,
-        recordIndex,
-        'Claude compaction may replace earlier turns; complete conversation coverage cannot be established.',
-      );
-    }
-    if (record.isSidechain === true) {
-      throw new ClaudeSessionIncompleteError(
-        'Sidechain records are not supported in a primary Claude trajectory.',
-      );
-    }
+    validateRecord(record, recordIndex, input.sessionId);
     const recordSessionId = record.sessionId ?? record.session_id;
     if (typeof recordSessionId === 'string') {
       reportedSessionId ??= recordSessionId;
-      if (recordSessionId !== input.sessionId) {
-        throw new ClaudeSessionInvalidError(
-          'Claude session identity changed inside its native log.',
-          'session identity mismatch',
-          line,
-        );
-      }
     }
     if (record.type === 'user') {
       const content = record.message?.content;
@@ -376,18 +342,14 @@ function recordsToAtif(
         ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
         ...timestampField(record.timestamp, warnings, recordIndex),
       });
-    } else if (record.type !== undefined) {
-      handleNonConversationRecord(
+    } else if (record.type === 'attachment') {
+      handleAttachmentRecord(
         record,
         records[position + 1]?.record,
         warnings,
         bookkeepingOmissions,
         recordIndex,
         addStep,
-      );
-    } else {
-      throw new ClaudeSessionIncompleteError(
-        'A Claude session record did not identify its type.',
       );
     }
   }
@@ -640,7 +602,7 @@ function timestampField(
   return {};
 }
 
-function handleNonConversationRecord(
+function handleAttachmentRecord(
   record: SessionRecord,
   nextRecord: SessionRecord | undefined,
   warnings: AgentNativeEvidenceWarning[],
@@ -648,159 +610,115 @@ function handleNonConversationRecord(
   recordIndex: number,
   addStep: (step: Omit<AtifStep, 'step_id'>) => void,
 ): void {
-  if (IGNORED_RECORD_TYPES.has(record.type ?? '')) {
+  const attachment = plainRecord(record.attachment);
+  const attachmentType = attachment?.type;
+  if (attachment === undefined || typeof attachmentType !== 'string') {
+    throw incompleteRecord(
+      record,
+      recordIndex,
+      'A Claude attachment did not identify a supported type.',
+    );
+  }
+  if (attachmentType === 'queued_command') {
+    addQueuedCommand(record, attachment, warnings, recordIndex, addStep);
     return;
   }
-  if (record.type === 'atis-latch') {
-    const latch = plainRecord(record);
+  if (attachmentType === 'batching_reminder_sent') {
     if (
-      latch !== undefined &&
-      hasExactKeys(latch, ['type', 'atis', 'sessionId']) &&
-      record.atis === '' &&
-      typeof record.sessionId === 'string'
+      !hasExactKeys(attachment, ['type', 'model', 'text']) ||
+      typeof attachment.model !== 'string' ||
+      typeof attachment.text !== 'string' ||
+      (record.rendered !== undefined &&
+        (!Array.isArray(record.rendered) || record.rendered.length !== 0))
+    ) {
+      throw incompleteRecord(
+        record,
+        recordIndex,
+        'A Claude batching reminder had unrepresented content.',
+      );
+    }
+    recordBookkeepingOmission(
+      bookkeepingOmissions,
+      'batching_reminder_sent',
+      recordIndex + 1,
+    );
+    return;
+  }
+  if (attachmentType === 'hook_success') {
+    if (hasPairedHookContext(record, nextRecord)) return;
+    throw incompleteRecord(
+      record,
+      recordIndex,
+      'A Claude hook-success attachment had unrepresented content.',
+    );
+  }
+
+  let rendered: string[];
+  try {
+    rendered = renderedAttachmentContent(record.rendered);
+  } catch (error) {
+    if (error instanceof ClaudeSessionIncompleteError) {
+      throw incompleteRecord(record, recordIndex, error.message);
+    }
+    throw error;
+  }
+  if (rendered.length > 0) {
+    const timestamp = timestampField(record.timestamp, warnings, recordIndex);
+    for (const message of rendered) {
+      const step: Omit<AtifSystemStep, 'step_id'> = {
+        source: 'system',
+        message,
+        extra: {
+          native_record_type: 'attachment',
+          attachment_type: attachmentType,
+        },
+        ...timestamp,
+      };
+      addStep(step);
+    }
+    return;
+  }
+
+  if (attachmentType === 'session_context') {
+    const context = plainRecord(attachment.context);
+    if (
+      hasExactKeys(attachment, ['type', 'context']) &&
+      context !== undefined &&
+      Object.keys(context).length === 0
     ) {
       return;
     }
     throw incompleteRecord(
       record,
       recordIndex,
-      'A Claude ATIS latch record had an unsupported shape.',
+      'A Claude session-context attachment had unrepresented content.',
     );
   }
-  if (
-    record.type === 'system' &&
-    IGNORED_SYSTEM_SUBTYPES.has(record.subtype ?? '')
-  ) {
+
+  if (attachmentType === 'prompt_snapshot') {
+    if (!isPromptSnapshot(attachment)) {
+      throw incompleteRecord(
+        record,
+        recordIndex,
+        'A Claude prompt snapshot had an unsupported shape.',
+      );
+    }
+    warnings.push({
+      code: 'unsupported_native_event',
+      message:
+        'Claude prompt snapshot detail was retained only in native evidence.',
+      path: `line:${recordIndex + 1}`,
+    });
     return;
   }
-  if (
-    record.type === 'system' &&
-    record.subtype === 'api_error' &&
-    record.source === 'request_retry'
-  ) {
+
+  if (OMITTED_ATTACHMENT_TYPES.has(attachmentType)) {
+    warnings.push({
+      code: 'unsupported_native_event',
+      message: 'Known Claude attachment context was omitted from ATIF.',
+      path: `line:${recordIndex + 1}`,
+    });
     return;
-  }
-  if (record.type === 'attachment') {
-    const attachment = plainRecord(record.attachment);
-    if (attachment === undefined) {
-      throw incompleteRecord(
-        record,
-        recordIndex,
-        'A Claude attachment did not identify a supported type.',
-      );
-    }
-    const attachmentType = attachment.type;
-    if (
-      typeof attachmentType !== 'string' ||
-      !SAFE_ATTACHMENT_TYPE.test(attachmentType)
-    ) {
-      throw incompleteRecord(
-        record,
-        recordIndex,
-        'A Claude attachment did not identify a supported type.',
-      );
-    }
-    if (attachmentType === 'queued_command') {
-      addQueuedCommand(record, attachment, warnings, recordIndex, addStep);
-      return;
-    }
-    if (attachmentType === 'batching_reminder_sent') {
-      if (
-        !hasExactKeys(attachment, ['type', 'model', 'text']) ||
-        typeof attachment.model !== 'string' ||
-        typeof attachment.text !== 'string' ||
-        (record.rendered !== undefined &&
-          (!Array.isArray(record.rendered) || record.rendered.length !== 0))
-      ) {
-        throw incompleteRecord(
-          record,
-          recordIndex,
-          'A Claude batching reminder had unrepresented content.',
-        );
-      }
-      recordBookkeepingOmission(
-        bookkeepingOmissions,
-        'batching_reminder_sent',
-        recordIndex + 1,
-      );
-      return;
-    }
-    if (attachmentType === 'hook_success') {
-      if (hasPairedHookContext(record, nextRecord)) return;
-      throw incompleteRecord(
-        record,
-        recordIndex,
-        'A Claude hook-success attachment had unrepresented content.',
-      );
-    }
-
-    let rendered: string[];
-    try {
-      rendered = renderedAttachmentContent(record.rendered);
-    } catch (error) {
-      if (error instanceof ClaudeSessionIncompleteError) {
-        throw incompleteRecord(record, recordIndex, error.message);
-      }
-      throw error;
-    }
-    if (rendered.length > 0) {
-      const timestamp = timestampField(record.timestamp, warnings, recordIndex);
-      for (const message of rendered) {
-        const step: Omit<AtifSystemStep, 'step_id'> = {
-          source: 'system',
-          message,
-          extra: {
-            native_record_type: 'attachment',
-            attachment_type: attachmentType,
-          },
-          ...timestamp,
-        };
-        addStep(step);
-      }
-      return;
-    }
-
-    if (attachmentType === 'session_context') {
-      const context = plainRecord(attachment.context);
-      if (
-        hasExactKeys(attachment, ['type', 'context']) &&
-        context !== undefined &&
-        Object.keys(context).length === 0
-      ) {
-        return;
-      }
-      throw incompleteRecord(
-        record,
-        recordIndex,
-        'A Claude session-context attachment had unrepresented content.',
-      );
-    }
-
-    if (attachmentType === 'prompt_snapshot') {
-      if (!isPromptSnapshot(attachment)) {
-        throw incompleteRecord(
-          record,
-          recordIndex,
-          'A Claude prompt snapshot had an unsupported shape.',
-        );
-      }
-      warnings.push({
-        code: 'unsupported_native_event',
-        message:
-          'Claude prompt snapshot detail was retained only in native evidence.',
-        path: `line:${recordIndex + 1}`,
-      });
-      return;
-    }
-
-    if (OMITTED_ATTACHMENT_TYPES.has(attachmentType)) {
-      warnings.push({
-        code: 'unsupported_native_event',
-        message: 'Known Claude attachment context was omitted from ATIF.',
-        path: `line:${recordIndex + 1}`,
-      });
-      return;
-    }
   }
   throw incompleteRecord(
     record,
