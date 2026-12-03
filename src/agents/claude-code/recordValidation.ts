@@ -24,19 +24,19 @@ const IGNORED_RECORD_TYPES = [
   'summary',
 ];
 const SYSTEM_SUBTYPE_RULES: ReadonlyMap<string, RecordRule> = new Map([
-  ['stop_hook_summary', acceptRecord],
-  ['turn_duration', acceptRecord],
+  ['stop_hook_summary', acceptIgnoredRecord],
+  ['turn_duration', acceptIgnoredRecord],
   ['api_error', validateRetriedApiError],
 ]);
 const RECORD_TYPE_RULES: ReadonlyMap<string, RecordRule> = new Map([
-  ['user', acceptRecord],
-  ['assistant', acceptRecord],
+  ['user', acceptConvertedRecord],
+  ['assistant', acceptConvertedRecord],
   ['attachment', validateAttachmentType],
   ['atis-latch', validateAtisLatch],
   ['system', validateSystemRecord],
   ...IGNORED_RECORD_TYPES.map((type): [string, RecordRule] => [
     type,
-    acceptRecord,
+    acceptIgnoredRecord,
   ]),
 ]);
 
@@ -110,7 +110,9 @@ function validateRecordType(record: SessionRecord, recordIndex: number): void {
   rule(record, recordIndex);
 }
 
-function acceptRecord(): void {}
+function acceptConvertedRecord(): void {}
+
+function acceptIgnoredRecord(): void {}
 
 function validateAttachmentType(
   record: SessionRecord,
