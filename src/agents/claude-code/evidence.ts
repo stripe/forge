@@ -356,7 +356,7 @@ function recordsToAtif(
         throw incompleteRecord(
           record,
           recordIndex,
-          'A Claude local command had no content.',
+          'A Claude local command had no text content.',
         );
       }
       addStep({
