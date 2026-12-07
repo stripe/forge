@@ -351,6 +351,23 @@ function recordsToAtif(
         recordIndex,
         addStep,
       );
+    } else if (record.type === 'system' && record.subtype === 'local_command') {
+      if (typeof record.content !== 'string' || record.content === '') {
+        throw incompleteRecord(
+          record,
+          recordIndex,
+          'A Claude local command had no content.',
+        );
+      }
+      addStep({
+        source: 'system',
+        message: record.content,
+        extra: {
+          native_record_type: 'system',
+          system_subtype: 'local_command',
+        },
+        ...timestampField(record.timestamp, warnings, recordIndex),
+      });
     }
   }
 

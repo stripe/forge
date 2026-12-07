@@ -27,6 +27,7 @@ const SYSTEM_SUBTYPE_RULES: ReadonlyMap<string, RecordRule> = new Map([
   ['stop_hook_summary', acceptIgnoredRecord],
   ['turn_duration', acceptIgnoredRecord],
   ['api_error', validateRetriedApiError],
+  ['local_command', acceptConvertedRecord],
 ]);
 const RECORD_TYPE_RULES: ReadonlyMap<string, RecordRule> = new Map([
   ['user', acceptConvertedRecord],
