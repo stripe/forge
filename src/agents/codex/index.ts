@@ -60,7 +60,10 @@ export function createCodexAdapter(
   const layout = resolveCodexLayout(options.layout);
   // executeEval shares one signal across setup and interaction. Keep declarations
   // in host memory for that run, independent of writable state and container swaps.
-  const mcpDeclarations = new WeakMap<AbortSignal, CodexMcpServerDeclarations>();
+  const mcpDeclarations = new WeakMap<
+    AbortSignal,
+    CodexMcpServerDeclarations
+  >();
   const baseUrl = validateBaseUrl(
     options.baseUrl ?? 'https://api.openai.com/v1',
   );

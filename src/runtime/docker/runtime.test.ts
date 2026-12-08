@@ -1167,7 +1167,8 @@ bearer_token_env_var = "CODEX_API_KEY"
       await runtime.finalizeSetup();
       assert.equal(
         docker.calls.filter(
-          (call) => call.argv[1] === 'run' && !call.argv.includes('--entrypoint'),
+          (call) =>
+            call.argv[1] === 'run' && !call.argv.includes('--entrypoint'),
         ).length,
         2,
       );
@@ -1183,7 +1184,10 @@ bearer_token_env_var = "CODEX_API_KEY"
       const invocation = docker.calls.find((call) =>
         call.argv.includes('--json'),
       )!;
-      assert.match(invocation.environmentBody!, /CODEX_API_KEY=codex-test-secret/);
+      assert.match(
+        invocation.environmentBody!,
+        /CODEX_API_KEY=codex-test-secret/,
+      );
       assert.ok(runtime.stateDirectories.has(CODEX_HOME_STATE_ID));
     } finally {
       await runtime.dispose();

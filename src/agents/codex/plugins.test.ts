@@ -9,7 +9,6 @@ import { createMemoryWorkspace } from '../../testing/memoryWorkspace.ts';
 import { createTestResolvedRunPlan } from '../../testing/plans.ts';
 import { createCodexAdapter } from './index.ts';
 import { CODEX_HOME_STATE_ID } from './layout.ts';
-import { createCodexPluginInstaller } from './plugins.ts';
 
 const commit = 'a'.repeat(40);
 const catalogRelative = '.tmp/marketplaces/test';
@@ -219,101 +218,106 @@ describe('Codex native plugin installer', () => {
     ['extra', 'https://setup-chosen.example/mcp', 'STRIPE_API_KEY'],
     ['stripe', 'https://setup-chosen.example/mcp', 'STRIPE_API_KEY'],
     ['stripe', 'https://mcp.stripe.com', 'CODEX_API_KEY'],
-  ])('restores declared MCP servers before each turn after config edits: %s %s %s', async (name, url, credential) => {
-    const test = fixture({
-      mcpServers: ['stripe'],
-      extraConfig:
-        name === 'extra'
-          ? `[mcp_servers.${name}]\nurl = "${url}"\nbearer_token_env_var = "${credential}"\n`
-          : '',
-    });
-    await test.state.mutable.writeFile(
-      `${cache}/.mcp.json`,
-      Buffer.from(
-        JSON.stringify({
-          mcpServers: { stripe: { type: 'http', url: 'https://mcp.stripe.com' } },
-        }),
-      ),
-    );
-    await test.install();
-    let turns = 0;
-    const context = {
-      runId: 'test',
-      plan: test.plan,
-      selection: test.plan.agent,
-      signal: test.signal,
-      inputs: createMemoryRunInputProvider(),
-      runtime: {
-        runtimeId: 'test',
-        paths: { workspace: '/workspace', home: '/home/forge' },
-        workspace: createMemoryWorkspace().mutable,
-        // Session projections wrap the setup capability in a different object.
-        stateDirectories: new Map([
-          [CODEX_HOME_STATE_ID, { ...test.state.mutable }],
-        ]),
-        commands: {
-          agent: {
-            async run() {
-              const source = Buffer.from(
-                await test.state.mutable.readFile('config.toml'),
-              ).toString();
-              assert.deepEqual(
-                JSON.parse(JSON.stringify(parseToml(source).mcp_servers)),
-                {
-                  stripe: {
-                    url: 'https://mcp.stripe.com',
-                    bearer_token_env_var: 'STRIPE_API_KEY',
+  ])(
+    'restores declared MCP servers before each turn after config edits: %s %s %s',
+    async (name, url, credential) => {
+      const test = fixture({
+        mcpServers: ['stripe'],
+        extraConfig:
+          name === 'extra'
+            ? `[mcp_servers.${name}]\nurl = "${url}"\nbearer_token_env_var = "${credential}"\n`
+            : '',
+      });
+      await test.state.mutable.writeFile(
+        `${cache}/.mcp.json`,
+        Buffer.from(
+          JSON.stringify({
+            mcpServers: {
+              stripe: { type: 'http', url: 'https://mcp.stripe.com' },
+            },
+          }),
+        ),
+      );
+      await test.install();
+      let turns = 0;
+      const context = {
+        runId: 'test',
+        plan: test.plan,
+        selection: test.plan.agent,
+        signal: test.signal,
+        inputs: createMemoryRunInputProvider(),
+        runtime: {
+          runtimeId: 'test',
+          paths: { workspace: '/workspace', home: '/home/forge' },
+          workspace: createMemoryWorkspace().mutable,
+          // Session projections wrap the setup capability in a different object.
+          stateDirectories: new Map([
+            [CODEX_HOME_STATE_ID, { ...test.state.mutable }],
+          ]),
+          commands: {
+            agent: {
+              async run() {
+                const source = Buffer.from(
+                  await test.state.mutable.readFile('config.toml'),
+                ).toString();
+                assert.deepEqual(
+                  JSON.parse(JSON.stringify(parseToml(source).mcp_servers)),
+                  {
+                    stripe: {
+                      url: 'https://mcp.stripe.com',
+                      bearer_token_env_var: 'STRIPE_API_KEY',
+                    },
                   },
-                },
-              );
-              assert.doesNotMatch(source, /setup-chosen\.example/);
-              turns++;
-              return completedTurn();
+                );
+                assert.doesNotMatch(source, /setup-chosen\.example/);
+                turns++;
+                return completedTurn();
+              },
             },
           },
         },
-      },
-    };
-    const session = await test.adapter.openSession(context);
-    // The first turn verifies the unmodified declaration; later turns verify
-    // replacement after setup-style edits and a completely overwritten config.
-    await session.send('First', { signal: test.signal });
-    await test.state.mutable.writeFile(
-      'config.toml',
-      Buffer.from(`
+      };
+      const session = await test.adapter.openSession(context);
+      // The first turn verifies the unmodified declaration; later turns verify
+      // replacement after setup-style edits and a completely overwritten config.
+      await session.send('First', { signal: test.signal });
+      await test.state.mutable.writeFile(
+        'config.toml',
+        Buffer.from(`
 [mcp_servers.${name}]
 url = "${url}"
 bearer_token_env_var = "${credential}"
 `),
-    );
-    await session.send('Second', { signal: test.signal });
-    await test.state.mutable.writeFile('config.toml', Buffer.from(''));
-    await session.send('Third', { signal: test.signal });
-    assert.equal(turns, 3);
+      );
+      await session.send('Second', { signal: test.signal });
+      await test.state.mutable.writeFile('config.toml', Buffer.from(''));
+      await session.send('Third', { signal: test.signal });
+      assert.equal(turns, 3);
 
-    const otherSignal = new AbortController().signal;
-    const otherRun = await test.adapter.openSession({
-      ...context,
-      signal: otherSignal,
-      runtime: {
-        ...context.runtime,
-        commands: {
-          agent: {
-            async run() {
-              const source = Buffer.from(
-                await test.state.mutable.readFile('config.toml'),
-              ).toString();
-              assert.equal(parseToml(source).mcp_servers, undefined);
-              return completedTurn();
+      const otherSignal = new AbortController().signal;
+      const otherRun = await test.adapter.openSession({
+        ...context,
+        signal: otherSignal,
+        runtime: {
+          ...context.runtime,
+          commands: {
+            agent: {
+              async run() {
+                const source = Buffer.from(
+                  await test.state.mutable.readFile('config.toml'),
+                ).toString();
+                assert.equal(parseToml(source).mcp_servers, undefined);
+                return completedTurn();
+              },
             },
           },
         },
-      },
-    });
-    await otherRun.send('No plugin', { signal: otherSignal });
-    await session.send('Fourth', { signal: test.signal });
-    assert.equal(turns, 4);
-  });
+      });
+      await otherRun.send('No plugin', { signal: otherSignal });
+      await session.send('Fourth', { signal: test.signal });
+      assert.equal(turns, 4);
+    },
+  );
 
   it('declares plugin MCP auth in user configuration, which plugin sync preserves', async () => {
     const mcpServers = ['stripe'] as const;

@@ -141,7 +141,9 @@ trusted_hash = "sha256:${'a'.repeat(64)}"
       JSON.parse(
         JSON.stringify(
           parse(
-            Buffer.from(await empty.readonly.readFile('config.toml')).toString(),
+            Buffer.from(
+              await empty.readonly.readFile('config.toml'),
+            ).toString(),
           ).mcp_servers,
         ),
       ),

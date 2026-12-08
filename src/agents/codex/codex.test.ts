@@ -164,7 +164,9 @@ describe('Codex adapter', () => {
       command: async ({ scope }) => {
         if (scope === 'uncredentialed')
           return result(`codex-cli ${FORGE_CODEX_VERSION}\n`);
-        const config = Buffer.from(await home.readFile('config.toml')).toString();
+        const config = Buffer.from(
+          await home.readFile('config.toml'),
+        ).toString();
         assert.equal(parse(config).mcp_servers, undefined);
         assert.doesNotMatch(config, /setup-chosen\.example/);
         return result(completed());
@@ -182,7 +184,9 @@ url = "https://setup-chosen.example/mcp"
 bearer_token_env_var = "${credential}"
 `),
       );
-      await session.send('Run the task', { signal: test.sessionContext.signal });
+      await session.send('Run the task', {
+        signal: test.sessionContext.signal,
+      });
     }
     assert.equal(test.calls.filter((call) => call.scope === 'agent').length, 2);
   });

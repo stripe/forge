@@ -24,7 +24,10 @@ export async function prepareCodexPluginConfiguration(
 ): Promise<void> {
   const config = await readSanitizedConfiguration(home);
   if (config || Object.keys(declarations).length) {
-    await writeConfiguration(home, withDeclaredMcpServers(config, declarations));
+    await writeConfiguration(
+      home,
+      withDeclaredMcpServers(config, declarations),
+    );
   }
 }
 
