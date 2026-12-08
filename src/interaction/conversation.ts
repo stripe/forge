@@ -1,5 +1,6 @@
 import type { AgentSession, AgentToolCall } from '../contracts/agent.ts';
 import type { AvaError, AvaNeed, AvaRolePlayer, AvaTurn } from './ava.ts';
+import { boundToolResult } from './toolResult.ts';
 
 export interface ConversationTurn {
   readonly turn: number;
@@ -14,7 +15,7 @@ export interface AvaDecisionAudit {
   readonly afterAgentTurn: number | null;
   readonly message: string;
   readonly stop: boolean;
-  /** Null until a configured opening is followed by a generated decision. */
+  /** Null when initialization failed or a terminal opening skipped it. */
   readonly remainingNeedIds: readonly string[] | null;
   readonly focusNeedId: string | null;
   readonly codingAgentInvoked: boolean;
@@ -23,7 +24,7 @@ export interface AvaDecisionAudit {
 }
 
 export interface AvaConversationAudit {
-  /** Null only if a configured stop opening ended before Ava initialized. */
+  /** Null when initialization failed or a terminal opening skipped it. */
   readonly needs: readonly AvaNeed[] | null;
   readonly decisions: readonly AvaDecisionAudit[];
 }
@@ -201,7 +202,9 @@ function decisionAudit(
 
 function snapshotNeeds(needs: readonly AvaNeed[]): readonly AvaNeed[] {
   return Object.freeze(
-    needs.map(({ id, description }) => Object.freeze({ id, description })),
+    needs.map(({ id, description, acceptance }) =>
+      Object.freeze({ id, description, acceptance }),
+    ),
   );
 }
 
@@ -217,6 +220,11 @@ export function snapshotAgentToolCalls(
       Object.freeze({
         ...(call.id === undefined ? {} : { id: call.id }),
         name: call.name,
+        ...(call.result === undefined
+          ? {}
+          : {
+              result: Object.freeze(boundToolResult(call.result)),
+            }),
         ...(call.input === undefined
           ? {}
           : { input: snapshotToolInput(call.input) }),

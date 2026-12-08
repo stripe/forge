@@ -182,7 +182,67 @@ describe('Claude native evidence', () => {
       kind: 'unavailable',
       reason: {
         code: 'source_invalid',
-        message: 'Claude session evidence could not be normalized safely.',
+        message:
+          'Claude session evidence could not be normalized safely (malformed JSONL at line 2).',
+      },
+    });
+  });
+
+  for (const { description, raw, diagnostic } of [
+    {
+      description: 'a non-object record',
+      raw: '{"type":"user"}\n["private-value"]',
+      diagnostic: 'non-object record at line 2',
+    },
+    {
+      description: 'a record from another session',
+      raw: [
+        { type: 'user', sessionId: 'session-1', message: { content: 'Hi' } },
+        { type: 'assistant', sessionId: 'private-session' },
+      ]
+        .map((record) => JSON.stringify(record))
+        .join('\n'),
+      diagnostic: 'session identity mismatch at line 2',
+    },
+    {
+      description: 'a session without an agent turn',
+      raw: JSON.stringify({ type: 'user', message: { content: 'Hi' } }),
+      diagnostic: 'no complete conversation',
+    },
+  ]) {
+    it(`names ${description} as the reason a session is invalid`, async () => {
+      assert.deepEqual(await nativeEvidence(raw), {
+        kind: 'unavailable',
+        reason: {
+          code: 'source_invalid',
+          message: `Claude session evidence could not be normalized safely (${diagnostic}).`,
+        },
+      });
+    });
+  }
+
+  it('names the ATIF field that failed validation', async () => {
+    const evidence = await loadClaudeEvidence({
+      project: createMemoryWorkspace({
+        'session-1.jsonl': [
+          { type: 'user', message: { content: 'Hi' } },
+          { type: 'assistant', message: { content: 'Done' } },
+        ]
+          .map((record) => JSON.stringify(record))
+          .join('\n'),
+      }).readonly,
+      sessionId: 'session-1',
+      agentVersion: '',
+      model: 'claude-test',
+      signal: new AbortController().signal,
+    });
+
+    assert.deepEqual(evidence, {
+      kind: 'unavailable',
+      reason: {
+        code: 'source_invalid',
+        message:
+          'Claude session evidence could not be normalized safely (ATIF validation failed at agent.version).',
       },
     });
   });
@@ -1027,6 +1087,60 @@ describe('Claude native evidence', () => {
       diagnosticKind: 'unrecognized record',
       record: { type: 'progress' },
     },
+    {
+      description: 'record with a null type',
+      diagnosticKind: 'unrecognized record',
+      record: { type: null },
+    },
+    {
+      description: 'record typed as an inherited Object property',
+      diagnosticKind: 'unrecognized record',
+      record: { type: 'constructor' },
+    },
+    {
+      description: 'record typed as the prototype property name',
+      diagnosticKind: 'unrecognized record',
+      record: { type: '__proto__' },
+    },
+    {
+      description: 'malformed ATIS latch with an extra field',
+      diagnosticKind: 'atis-latch',
+      record: {
+        type: 'atis-latch',
+        atis: '',
+        sessionId: 'session-1',
+        extra: true,
+      },
+    },
+    {
+      description: 'malformed ATIS latch without a session',
+      diagnosticKind: 'atis-latch',
+      record: { type: 'atis-latch', atis: '' },
+    },
+    {
+      description: 'malformed ATIS latch with a non-string session',
+      diagnosticKind: 'atis-latch',
+      record: { type: 'atis-latch', atis: '', sessionId: 42 },
+    },
+    {
+      description: 'system event without a subtype',
+      diagnosticKind: 'system',
+      record: { type: 'system' },
+    },
+    {
+      description: 'record with a non-object attachment',
+      diagnosticKind: 'attachment',
+      record: { type: 'attachment', attachment: 'environment' },
+    },
+    {
+      description: 'rendered record with an unsafe attachment type',
+      diagnosticKind: 'attachment',
+      record: {
+        type: 'attachment',
+        attachment: { type: 'Bad Type' },
+        rendered: [{ content: 'Rendered context' }],
+      },
+    },
   ]) {
     it(`classifies a ${description} as incomplete`, async () => {
       const evidence = await nativeEvidence(
@@ -1109,6 +1223,76 @@ describe('Claude native evidence', () => {
       },
     });
   });
+
+  for (const { description, records, reason } of [
+    {
+      description: 'a record without a type',
+      records: [{ sessionId: 'session-1' }],
+      reason: {
+        code: 'source_incomplete',
+        message: 'Claude session evidence could not be normalized safely.',
+      },
+    },
+    {
+      description: 'compaction before a sidechain',
+      records: [
+        {
+          type: 'system',
+          subtype: 'compact_boundary',
+          isSidechain: true,
+          sessionId: 'session-1',
+        },
+      ],
+      reason: {
+        code: 'source_incomplete',
+        message:
+          'Claude compaction may replace earlier turns; complete conversation coverage cannot be established (system/compact_boundary at line 1).',
+      },
+    },
+    {
+      description: 'a sidechain before another session',
+      records: [
+        { type: 'assistant', isSidechain: true, sessionId: 'other-session' },
+      ],
+      reason: {
+        code: 'source_incomplete',
+        message: 'Claude session evidence could not be normalized safely.',
+      },
+    },
+    {
+      description: 'another session before an unknown type',
+      records: [{ type: 'progress', sessionId: 'other-session' }],
+      reason: {
+        code: 'source_invalid',
+        message:
+          'Claude session evidence could not be normalized safely (session identity mismatch at line 1).',
+      },
+    },
+    {
+      description: 'an earlier unsupported block before a later unknown type',
+      records: [
+        {
+          type: 'user',
+          sessionId: 'session-1',
+          message: { content: [{ type: 'future-block' }] },
+        },
+        { type: 'progress', sessionId: 'session-1' },
+      ],
+      reason: {
+        code: 'source_incomplete',
+        message: 'Claude session evidence could not be normalized safely.',
+      },
+    },
+  ]) {
+    it(`reports ${description} as the reason a session fails`, async () => {
+      assert.deepEqual(
+        await nativeEvidence(
+          records.map((record) => JSON.stringify(record)).join('\n'),
+        ),
+        { kind: 'unavailable', reason },
+      );
+    });
+  }
 
   it('preserves multiple tool-result records on their preceding agent step', async () => {
     const evidence = await nativeEvidence(
@@ -1251,6 +1435,54 @@ describe('Claude native evidence', () => {
         code: 'value_omitted',
         message: 'An invalid Claude timestamp was omitted.',
         path: 'line:1',
+      },
+    ]);
+  });
+
+  it('warns when a native record lacks a field the conversion fills in', async () => {
+    const evidence = await conversationEvidence([
+      { type: 'assistant', sessionId: 'session-1', message: {} },
+      {
+        type: 'assistant',
+        sessionId: 'session-1',
+        message: { content: [{ type: 'tool_use', name: 'Read' }] },
+      },
+      {
+        type: 'user',
+        sessionId: 'session-1',
+        message: { content: [{ type: 'tool_result' }] },
+      },
+    ]);
+
+    if (evidence.kind !== 'available') {
+      throw new Error('Expected available Claude evidence.');
+    }
+    assert.deepEqual(evidence.warnings, [
+      {
+        code: 'value_omitted',
+        message: 'A Claude assistant record had no content.',
+        path: 'line:2',
+      },
+      {
+        code: 'value_omitted',
+        message:
+          'A Claude tool call had no identity; a synthetic one was assigned.',
+        path: 'line:3',
+      },
+      {
+        code: 'value_omitted',
+        message: 'A Claude tool call had no input.',
+        path: 'line:3',
+      },
+      {
+        code: 'value_omitted',
+        message: 'A Claude tool result did not identify its tool call.',
+        path: 'line:4',
+      },
+      {
+        code: 'value_omitted',
+        message: 'A Claude tool result had no content.',
+        path: 'line:4',
       },
     ]);
   });

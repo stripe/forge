@@ -136,7 +136,7 @@ snapshots that record when opening a session, including when a trusted custom
 action invokes the installer. Missing or malformed activation, an orphaned
 Stripe root, or a missing or invalid active fragment fails before the first
 turn. Prepare rejects pre-existing activation state. See the
-[OpenCode setup](../README.md#opencode-setup) for a baseline/plugin comparison.
+[OpenCode setup](reference.md#opencode-setup) for a baseline/plugin comparison.
 
 OpenCode emits `installation: bundle` without a `native_plugin_id`. Its source
 record contains `kind: git-subdir`, the checked-out commit, and the adapter's
@@ -278,8 +278,8 @@ values fail before runtime allocation, without fallback to another variable.
 Account or merchant provisioning remains external to Forge.
 Embedding hosts resolve the opaque reference `env:STRIPE_API_KEY` through their
 credential resolver. Ordinary validation and planning need neither grants nor
-secret values. See the README for other
-[credential grants](../README.md#requirements--credentials).
+secret values. See the reference for other
+[credential grants](reference.md#requirements--credentials).
 
 Forge keeps the bundled URL and unrelated plugin content. Claude and OpenCode use
 Authorization header templates in the plugin's MCP configuration. Codex

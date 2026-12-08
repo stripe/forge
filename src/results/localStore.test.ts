@@ -5,7 +5,10 @@ import * as path from 'node:path';
 import { afterEach, describe, it } from 'vitest';
 
 import { type AtifStep, parseAtifTrajectory } from '../atif/index.ts';
-import { createJudgeTranscriptProjection } from '../evaluation/judgeTranscript.ts';
+import {
+  createJudgeTranscriptProjection,
+  type JudgeVisibleStepV1,
+} from '../evaluation/judgeTranscript.ts';
 import { scoreEvaluation } from '../evaluation/score.ts';
 import { sha256Digest } from '../model/hashes.ts';
 import type { ResolvedRunPlanV1 } from '../model/types.ts';
@@ -161,6 +164,31 @@ afterEach(async () => {
 });
 
 describe('local artifact store', () => {
+  it('parses mixed tag values and rejects malformed array values', () => {
+    const result = resultFor([]);
+    const tags = {
+      env: 'prod',
+      areas: ['payments', 'billing'],
+      single: ['one'],
+    };
+    assert.deepEqual(
+      parseRunResult({ ...result, case_tags: tags }).case_tags,
+      tags,
+    );
+    for (const areas of [
+      [],
+      [''],
+      ['   '],
+      [1],
+      [null],
+      [['x']],
+      ['x'.repeat(257)],
+      Array(33).fill('x'),
+    ]) {
+      assert.throws(() => parseRunResult({ ...result, case_tags: { areas } }));
+    }
+  });
+
   it('commits result.json last and verifies every claimed byte', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'forge-store-test-'));
     roots.push(root);
@@ -2175,10 +2203,11 @@ describe('local artifact store', () => {
 
     for (const steps of [
       [],
-      judgeEvidence.transcript.steps.map((step) =>
-        step.source === 'agent'
-          ? { ...step, message: 'invented answer' }
-          : step,
+      (judgeEvidence.transcript.steps as readonly JudgeVisibleStepV1[]).map(
+        (step) =>
+          step.source === 'agent'
+            ? { ...step, message: 'invented answer' }
+            : step,
       ),
     ]) {
       const location = await commitEvidence({

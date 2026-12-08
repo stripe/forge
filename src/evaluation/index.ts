@@ -1,4 +1,10 @@
 export {
+  DECISION_JUDGE_MODES,
+  type DecisionJudgeMethod,
+  type DecisionJudgeMode,
+  decisionJudgeMethod,
+} from '../model/judgeMethod.ts';
+export {
   collectWorkspaceEvidence,
   type EvaluatedRunEvidence,
   type EvaluateRunEvidenceInput,
@@ -7,6 +13,15 @@ export {
   runWorkspaceChecks,
   UnsupportedEvaluationCapabilityError,
 } from './checks.ts';
+export {
+  CRITERION_DECISION_CRITERIA,
+  CRITERION_DECISION_OPTIONS,
+  CRITERION_DECISION_THRESHOLDS,
+  type CriterionDecisionOption,
+  type CriterionDecisionThresholdsV1,
+  type CriterionDecisionV1,
+  criterionDecisionOutcome,
+} from './criterionDecision.ts';
 export {
   buildCriterionJudgePrompt,
   CRITERION_JUDGE_RETRY_DELAYS_MS,
@@ -23,6 +38,10 @@ export {
   parseCriterionJudgment,
 } from './criterionJudge.ts';
 export {
+  DECISION_PROBABILITY_TOLERANCE,
+  type DecisionRejectionReason,
+} from './decision.ts';
+export {
   type JudgeEvidenceBudgetInput,
   type JudgeEvidenceBudgetSelection,
   selectJudgeEvidence,
@@ -35,7 +54,9 @@ export {
   JUDGE_TRANSCRIPT_PROJECTION_ID,
   JUDGE_TRANSCRIPT_SOURCE,
   JUDGE_TRANSCRIPT_TRAJECTORY_SCOPE,
+  type JudgeTranscriptExcerptV1,
   type JudgeTranscriptProjectionV1,
+  type JudgeTranscriptStepsV1,
   type JudgeVisibleAgentStepV1,
   type JudgeVisibleContentV1,
   type JudgeVisibleObservationResultV1,

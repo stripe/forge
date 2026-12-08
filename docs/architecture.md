@@ -1,7 +1,7 @@
 # Forge architecture
 
 This document describes the implemented architecture of Forge. It is a
-conceptual companion to the user-facing [README](../README.md): the README
+conceptual companion to the user-facing [reference](reference.md): the reference
 explains installation, consuming published dataset releases, execution, and
 results. This document explains the data model, boundaries, control flow, trust
 model, and extension points behind Forge's audit records.
@@ -356,8 +356,8 @@ fails. Reporting errors surface on normal completion; after cancellation or
 coordinator failure, reporting is best effort and preserves the primary error.
 Resume does not read the report, so it can regenerate a missing or corrupt
 scorecard without rerunning valid completed evaluations. Report fields and
-denominators are documented in the README's
-[results and scores](../README.md#results-and-scores).
+denominators are documented in the reference's
+[results and scores](reference.md#results-and-scores).
 
 Embedding hosts supply resolved plans, an engine, a pure preflight composition,
 and an execution callback. The callback may construct per-run host resources
@@ -366,8 +366,8 @@ finishing cleanup before settling. The host retains input loading, command
 grammar, publication, and evaluation exit policy. The shared
 controller requires verified local artifacts below its selected root; it is
 not a remote worker protocol. It does not alter `executeEval` or its scoring
-semantics. See the README's
-[experiment run workflow](../README.md#running-experiments).
+semantics. See the reference's
+[experiment run workflow](reference.md#running-experiments).
 
 The command stage exposed through `@stripe/forge/experiment/cli` composes shared
 operational options with host-defined arguments, validates invocation rules,
@@ -408,8 +408,8 @@ produces a deeply frozen `ResolvedRunPlanV1`. It:
 
 Unused host models are omitted from the plan. Used models are cloned and
 frozen in the plan before provider preflight or credential lookup; runtime
-execution and saved-plan parsing never infer a missing model. See the README
-for [model overrides and credentials](../README.md#requirements--credentials).
+execution and saved-plan parsing never infer a missing model. See the reference
+for [model overrides and credentials](reference.md#requirements--credentials).
 
 Plans use canonical JSON with recursively sorted object keys and retained array
 order. The `plan.json` artifact descriptor binds these bytes to `result.json`.
@@ -578,8 +578,8 @@ copied wholesale.
 `forge/credentials` maps each declared runtime name to the opaque reference
 `env:NAME`. That prefix is a host convention, not an implicit core lookup.
 The public CLI requires explicit grants, with missing grants or values failing
-before allocation. See the README's [credential grants](../README.md#requirements--credentials)
-for normal usage and [advanced bindings](../README.md#advanced-credential-bindings)
+before allocation. See the reference's [credential grants](reference.md#requirements--credentials)
+for normal usage and [advanced bindings](reference.md#advanced-credential-bindings)
 for selecting different host variables.
 
 Completion-provider credentials use a separate path. They are resolved per
@@ -635,9 +635,22 @@ immutable for interaction.
 
 Forge opens one persistent `AgentSession`. Every completed turn must report a
 safe, stable session ID; changing identity between turns is a contract
-violation. Agent text, tool calls, tool inputs, optional cost, and session
-identity are snapshotted at the boundary so later adapter mutation cannot
-change the driver ledger.
+violation. Agent text, tool calls, tool inputs, optional cost, session identity,
+and optional tool results are snapshotted at the boundary so later adapter
+mutation cannot change the driver ledger.
+
+`AgentToolCall.result` optionally reports observed facts: `content` (text,
+limited to 1,048,576 UTF-16 code units; absent when nothing was observed),
+`isError` (only when the native record states success or failure), and
+`omission` (`non_text_content`, `not_completed`, or `output_unavailable`).
+Adapters never write Forge prose into `content`. Forge redacts result text
+before this boundary's limit is applied; oversized text keeps an unmarked prefix
+and Forge sets `truncated: true` (adapter-supplied values are ignored). Across
+one run the ledger retains at most 16,777,216 code units of result text; later
+results keep what remains, possibly nothing, and are marked `truncated`. The
+interaction audit retains the result as `content`, `is_error`, `omission`, and
+`truncated`; turns without results omit it. Judge-visible markers are rendered
+once, by driver fallback.
 
 One-shot and multi-turn interaction are described separately below.
 
@@ -705,6 +718,19 @@ External runtimes are represented in the plan by a namespaced adapter ID,
 platform, and bounded public JSON config. The composition's adapter must match
 that ID and implement pure synchronous preflight. Private paths, credentials,
 or inferred host settings do not belong in runtime config.
+
+Workspace `listFiles` accepts optional `excludeDirectoryNames`: case-sensitive,
+literal directory basenames. Names must be safe, non-empty workspace path
+segments; paths, `.` and `..` are rejected. Matching directories and their
+descendants are omitted before counting entries or descending, including when `under` is
+inside an excluded directory. Files and symlinks with those names remain
+listed. On entry overflow, implementations reject with `WorkspaceEntryLimitError`
+from `@stripe/forge`, carrying `maxEntries` and the bounded, lexically sorted
+`entries` reached before traversal stopped. Entries survive overflow shallowest
+first, then by code-unit path order at each depth, and the retained subset is
+returned in code-unit path order. A budget consumed by shallow directories can
+leave no files in that subset. Other failures, including cancellation, still
+reject without partial evidence.
 
 ### Built-in Docker runtime
 
@@ -965,7 +991,7 @@ for source selection, authentication, supported bundle behavior, and installatio
 receipts. `createOpenCodeAdapter` accepts explicit `baseUrl`, `credential`, `id`,
 `executable`, `expectedVersion`, and logical `layout`
 options; the CLI supplies its endpoint and credential binding as documented
-in the [README](../README.md#opencode-setup).
+in the [reference](reference.md#opencode-setup).
 
 The Codex stream parser accepts the pinned CLI's exact missing-model-metadata
 advisory for the selected model after `thread.started` and before `turn.started`.
@@ -996,18 +1022,53 @@ later require a judge.
 not an adapter or completion-provider feature. The provider supplies only
 structured completions.
 
-Ava privately derives up to six high-level needs, each at most 240 characters,
-from the case task and context. It focuses on one remaining need at a time and
-emits user messages of at most 500 characters. Its private need model is never
-sent to the coding agent. A configured
-initial prompt is sent verbatim before Ava initializes; otherwise Ava generates
-the opening turn.
+Ava privately derives up to six high-level needs from the case task and context.
+Each has a description and an `acceptance` statement, each at most 240 characters.
+The runner freezes both at initialization. Continuation prompts judge against
+that acceptance statement and forbid adding conditions or requiring more detail
+once it is met. Both initialization and continuation prompts present context as
+binding constraints: no need or demand may contradict it,
+and any choice it allows satisfies the relevant need. It focuses on one
+remaining need at a time and emits user messages of at most 500 characters. The
+runner does not forward the private need model as an agent message. A shared
+rule in initialization and continuation prompts forbids revealing, quoting,
+copying, or summarizing private IDs, descriptions, acceptance statements, the
+checklist, or remaining needs. Ava must speak as a developer in its own words
+about the focused outcome. Runtime validation rejects internal need ID tokens
+(`need_` followed by digits as a whole word) and verbatim copies of a
+non-focused need's full description or full acceptance statement that have at
+least four whitespace-separated words and 24 characters. Matching ignores case
+and normalizes whitespace to single spaces before applying both thresholds and
+comparing. Ordinary checklist/grading words and shorter private text are
+prompt-only, as is the focused need's own text, including text another need
+shares with it. A paraphrase or a short private
+value can leak undetected; the shared prompt rule covers these cases.
+Schema, size, and single-message format checks remain. A false disclosure rejection can exhaust
+retries and fail the eval, so the runtime does not compare other private text.
+Ava initializes before the first agent answer unless the configured opening is
+terminal. With a nonterminal configured initial prompt, a needs-only completion
+runs before that opening is sent verbatim; otherwise Ava generates the opening
+and needs together.
+The first agent answer follows the continuation path in both cases.
+A nonterminal configured opening therefore adds one Ava call (with a larger
+output budget) per eval, which includes every bundled multi-turn case; provider
+output floors can make that budget increase a no-op.
+Configured openings containing the stop sentinel skip initialization and keep a
+null private-state audit: the runner sends the opening once and stops after the
+agent's answer.
+
+Runs produced before needs were initialized ahead of the first answer and
+acceptance was fixed have different Ava semantics, so do not pool their scores
+with later runs. Plans record the Forge version, which does not change between
+development builds and carries no separate Ava version. Initialized runs
+record `acceptance` on every need in `interaction.json`; older runs omit it.
 
 [`runConversation`](https://github.com/stripe/forge/blob/main/src/interaction/conversation.ts) alternates Ava decisions
-and sends through one agent session. Ava assesses every completed response,
-including the final allowed turn. The loop stops with:
+and sends through one agent session. Except for terminal configured openings,
+Ava assesses every completed response, including the final allowed turn.
+The loop stops with:
 
-- `task_complete` when no needs remain;
+- `task_complete` when no needs remain or a configured sentinel turn completes;
 - `max_turns` after the final response has been assessed; or
 - `role_player_error` after structured-output/request retry exhaustion.
 
@@ -1018,17 +1079,20 @@ trajectory and records a null agent session identity.
 
 Exhausted decisions record a final `message` alongside the error type, attempt
 count, and summary explanation in `interaction.json` and `result.json`.
+A failure before a configured opening (needs-only initialization) is recorded
+with source `configured_initial_prompt` and an empty message, because the
+authored opening was never sent; other failures record source `generated`.
 Parse messages identify invalid JSON, the first fixed-schema path/category,
-or the specific Ava rule violated (such as a list or leaked private need).
+or the specific Ava format rule violated (such as a list or code fence).
 They never include rejected responses, received values, or unknown keys.
 Request messages retain a bounded, credential-redacted provider error message,
 using the same policy as criterion judging. Standalone Ava callers can provide
 `redactionSecrets` in execution options for custom invokers. These diagnostics
 do not change retries or stop semantics.
 
-`interaction.json` is a post-run audit of public turns plus Ava's need and
-decision history. It is never an execution input and is never supplied to the
-criterion judge.
+`interaction.json` is a post-run audit of public turns plus Ava's needs, their
+acceptance statements, and decision history. Older records may omit `acceptance`.
+It is never an execution input and is never supplied to the criterion judge.
 
 ### Host-side completion providers
 
@@ -1061,8 +1125,8 @@ parameters may reject the request. OpenAI omits it for GPT-5-and-later
 and o-series identifiers.
 Provider-specific output budgets account for reasoning tokens without changing
 Ava or judge validation. Compatible endpoints and credentials are explicit host
-configuration; neither enters plans or results. See the README's
-[credentials](../README.md#requirements--credentials) for CLI bindings.
+configuration; neither enters plans or results. See the reference's
+[credentials](reference.md#requirements--credentials) for CLI bindings.
 The Anthropic provider supports Claude Haiku, Sonnet, and Opus 4.5 or newer.
 Its pure requirements validation explicitly rejects Claude Fable as a judge
 or Ava model before credentials or requests; coding-agent selection is separate.
@@ -1182,13 +1246,35 @@ aborts the evidence phase. Optional native detail loss may instead produce
 `partial` evidence with warnings.
 
 Driver fallback preserves every ordered user prompt and a visible response
-marker for every completed invocation. Assistant text, tool calls, or tool
-arguments may be deterministically truncated to stay within ATIF safety bounds;
-such loss adds a `value_omitted` warning. Scoring consumes this exact bounded
-trajectory; judging receives its declared root-behavior projection subject to
-the [whole-prompt budget](#judge-visible-projection). If Ava
-fails before any agent turn, the system-only fallback instead identifies
-`role_player_error` and has no agent session ID.
+marker for every completed invocation. Assistant text, tool calls, tool
+arguments, and tool results may be deterministically truncated to stay within
+ATIF safety bounds. Fallback retains at most 256 calls across the run, reserving
+tool activity for each turn. Arguments over 4,096 UTF-16 code units, depth 16,
+or 128 JSON values become a marked JSON text prefix rather than an empty object.
+Unsafe or lossy input values use the judge-visible `forge_omitted_arguments` key
+with an omission marker. Available tool-result text retains up to 8,192 code
+units per call, correlated with its invocation and error state. Claude Code
+supplies root tool-result text (messages with a parent tool ID are subagent work
+and are skipped), Codex supplies command and MCP output, and OpenCode supplies
+tool output or errors. A started-only Codex command or MCP call, or an OpenCode
+call with no usable output, has an unavailable marker and makes no claim about
+success or failure unless OpenCode's status reports an error. Native media bytes
+are omitted explicitly. Missing driver results cannot be recovered by fallback.
+Fallback redacts resolved secrets from assistant text, arguments, and results
+immediately before clipping each, after normalizing arguments to JSON, so inputs
+that are not JSON are marked omitted rather than failing the run. Its
+`redaction_count` is the number of replacements made in the values fallback
+considered before clipping, plus those made in every tool result at the
+interaction boundary. It therefore includes secrets in text a later clip
+removed and in results of calls the call budget dropped. Arguments of dropped
+calls are never considered. The count can exceed the redaction markers that
+remain in `trajectory.json`.
+Assistant, argument, result, and call-count truncation has a visible marker and
+adds a `value_omitted` warning. Scoring consumes this exact bounded trajectory;
+judging receives its declared root-behavior projection subject to the
+[whole-prompt budget](#judge-visible-projection). If Ava fails before any agent
+turn, the system-only fallback instead identifies `role_player_error` and has no
+agent session ID.
 
 When an adapter captured the exact root-session native source, those bytes remain a
 restricted supplemental artifact even if normalization falls back. The built-in
@@ -1279,8 +1365,9 @@ accept a result-level `_meta` object or `null` (treated as absent); other types
 trigger `source_incomplete` fallback. This field remains snapshot-only. Exec
 stream results accept `_meta` of any JSON type and opaque `structured_content`
 within the per-line byte and depth limits and the stream-wide byte and node
-budgets, which every line of one `codex exec` invocation shares. These fields
-are omitted from the driver turn. The discarded metadata's type cannot fail a live turn.
+budgets, which every line of one `codex exec` invocation shares. The driver
+omits `_meta` but retains `structured_content` as JSON text in its bounded tool
+result. The discarded metadata's type cannot fail a live turn.
 Native evidence retains the verified rendered `structuredContent` or content
 mirror. Metadata in recorded rendered output is preserved after credential
 redaction; snapshot-only metadata is not added to judge evidence. Supported
@@ -1328,7 +1415,9 @@ rejecting ambiguous sequences. Compacted exports fall back before native text
 reconciliation, so the driver trajectory uses that summary-free reply.
 
 Before persistence or scoring, Forge redacts every resolved run and completion
-secret from the normalized trajectory. Provenance in `result.json` records:
+secret from the normalized trajectory. A secret that JSON escaping changes is
+also redacted in its escaped spelling, as in the JSON text Forge builds from
+Codex `structured_content`. Provenance in `result.json` records:
 
 - source kind and native format;
 - exact session ID when applicable;
@@ -1350,7 +1439,11 @@ positive allowlist from the redacted root trajectory:
 - omit agent steps without nonempty message/media or retained tool behavior.
 
 Opaque tool arguments and results remain because they are observable behavior,
-even when a nested key is named `reasoning_content`. Image and audio references
+even when a nested key is named `reasoning_content`. Driver fallback may add
+`forge_truncated_arguments` or `forge_omitted_arguments` argument keys and
+bracketed `[Forge ...]` markers to messages and results. They sit in the judged
+text because tool-call extras are not projected. The judge prompt is unchanged
+and does not describe them, so the judge sees them as ordinary text. Image and audio references
 remain, but their bytes are not loaded into the text-only judge request.
 Tool results without a source-call ID remain visible, with correlation retained
 when supplied. An exact boolean `observation.results[].extra.is_error` is
@@ -1393,6 +1486,12 @@ already unavailable. `result.json` also records completeness `fallback` and a
 `value_omitted` evidence warning that grading used workspace evidence only.
 Empty steps without the omission record still require the ordinary projection
 equality check.
+
+The optional transcript `warnings` field remains separate from `omitted`.
+Parsers accept a `source: "omission"` excerpt with its exact
+`transcript_truncated` warning. Execution creates complete projections and does
+not emit excerpts or their warnings; completed-run verification still requires
+the projection or budget check above.
 
 Budget selection never trims transcript contents or reduces workspace text to
 make room. Existing workspace collection and canonical ATIF bounds still apply.
@@ -1459,10 +1558,12 @@ sets its own limits.
 
 ### Case tags
 
-`tags` is an optional flat map of string keys to string values for freeform
-case metadata. Keys must match `[a-z][a-z0-9_]*` (up to 128 bytes); values
-are non-blank, trimmed strings up to 256 bytes; a case may have up to 32
-tags. When a case defines `tags`, Forge carries them through the parsed case,
+`tags` is an optional map of string keys to strings or arrays of strings for
+freeform case metadata. Keys must match `[a-z][a-z0-9_]*` (up to 128 characters).
+Each string is nonblank, trimmed, and at most 256 UTF-16 code units. Arrays
+contain 1–32 strings; their order and duplicates are preserved, and a single
+element remains an array. A case may have up to 32 tags. When a case defines
+`tags`, Forge carries them through the parsed case,
 resolved plan (in `plan.case.tags`), and result (`case_tags` at the top level
 of `result.json`). Cases without `tags` produce no `tags` field in the parsed
 case, plan, or result. **Do not put sensitive data in tags.**
@@ -1470,7 +1571,9 @@ case, plan, or result. **Do not put sensitive data in tags.**
 ```yaml
 tags:
   difficulty: hard
-  product_area: billing
+  product_area:
+    - billing
+    - payments
 ```
 
 ### Criterion judging
@@ -1535,11 +1638,25 @@ are an area for future expansion; no extraction or conversion is performed.
 These exclusions apply to workspace text collection; deterministic file checks
 and transcript tool results retain their existing evidence policies.
 
-Its hard bounds are 10,000 listed entries,
+It passes directory exclusions to the workspace so ignored trees are neither
+traversed nor counted against the entry limit. Its hard bounds are 10,000 listed
+entries,
 depth 32, two seconds, 512,000 bytes read, 20,000 characters per file, and 80,000
-rendered characters total. Truncation and unavailable evidence are recorded
-explicitly. `judge-evidence.json` records the redacted workspace subset and
-exact projected transcript for audit; it is not an input to a later judge call.
+rendered characters total. On entry overflow, the collector keeps the files
+reached in the partial listing in lexical order, subject to the remaining
+collection bounds. It also bounds overlong listings returned by external
+runtimes. A `workspace_entry_limit_reached` warning tells the judge that the
+listing was truncated and names the limit. Recovery uses `WorkspaceEntryLimitError`;
+older runtimes may ignore exclusions and throw a plain error. A legacy limit-message
+check preserves their entry-limit warning, with an explicit unavailable warning
+when no partial listing was supplied. Their lost file text cannot be recovered.
+`judge-evidence.json` records the redacted workspace subset, warnings, and exact
+projected transcript for audit and regrade. Its optional `workspace.truncated`
+flag records whether any collection or rendering bound was hit, including per-file
+text truncation, rather than only listing truncation. `workspace.complete: false`
+also covers omissions and read failures that hit no bound. Older artifacts may
+omit `truncated`; absence does not mean false, so readers must also inspect
+`workspace.complete` and warnings.
 
 At most four criteria run concurrently. Each request carries a 1,024-token
 output budget and a strict one-criterion JSON schema, with no temperature;
@@ -1567,6 +1684,60 @@ The execution controller supplies `validateRequest` to the judge's execution
 options to ensure final defensive redaction cannot change the already-audited
 evidence. This validation runs outside the retryable provider call; failure
 cancels peer judgments and prevents commit.
+
+#### Verbalized-sampling judging
+
+`models.judge.mode: verbalized-sampling` (with optional `candidates`, 2–10,
+default 5) selects a judge that replaces the pass/fail judgment with sampled
+Choice answers. The plan saves the mode and the materialized count; a judge
+without a mode keeps its plan identity and its request byte for byte.
+Completion providers still bind only the provider and model.
+
+Each criterion's request asks, in one reply, for exactly `candidates` candidate
+answers. A candidate has a `reading`, a `rationale`, a `label` (`met`, `not_met`,
+or `insufficient_evidence`), and a `probability` weight in [0, 1]. The parser
+accepts 1–10 candidates, text up to 4,096 characters, and a positive total
+weight, which need not be one. A label's probability is the sum of its
+candidates' weights divided by the total, renormalized once to sum to one.
+Confidence is the largest aggregate probability unless the reply states it.
+
+The choice is the maximum. A stated choice must be within 1e-6 of the maximum.
+With no stated choice, labels within 1e-6 of the maximum are tied, and the tie
+resolves only when the most probable candidate (within 1e-6) names exactly one
+tied label; otherwise the reply is rejected with `choice_not_argmax`. A
+criterion passes exactly when the choice is `met`. Its saved `decision` holds
+the distribution, choice, candidates, and a `thresholded_outcome` annotation
+(`insufficient_evidence` unless a non-abstaining choice has probability at least
+0.80); the annotation never changes `passed`. The explanation is the most
+probable candidate's rationale, the first among equals, unless the reply states
+one.
+
+The request uses a 4,096-token output budget, a strict candidate schema, and no
+temperature. A rejected reply is a parse failure on the shared short-retry
+schedule. Exhaustion saves `passed: null`, a `parse_error` with a fixed `reason`
+(for example `unknown_key` or `choice_not_argmax`), and no reply text; the
+criterion is excluded from the score denominator as any judge error is.
+
+Candidates are saved whole in `result.json`, which the store caps at 1 MiB.
+Preflight rejects a plan whose criteria × candidates × the largest saved
+candidate record (two 4,096-character texts plus fixed fields, counted one byte
+per character) exceed that cap less a 64 KiB reserve, before any credential
+lookup or judge request. The estimate rejects configurations that cannot fit;
+it is not an upper bound. Multi-byte text, JSON escaping and per-criterion
+explanations can still make a result exceed the cap, which fails the run at
+commit, the same limit and behavior as the implementation the published results
+used. Candidates are never truncated.
+
+The prompt differs from the pass/fail prompt in three places: it asks the judge
+to "choose met", it states the trajectory capture status in one fixed sentence
+(complete; partial or fallback; native evidence unavailable; or unknown), and it
+appends the sampling instructions and the typed question. Warning messages and
+paths are never shown. The evaluation saves the warnings it derived from the
+run's evidence as `evaluation.evidence_warnings`, bounded to 64 records and 16
+KiB with an explicit marker, and each criterion refers to them with
+`evidence_warnings_ref`. The local store verifies the list against the saved
+evidence. Whole-prompt sizing reserves the sampling wrapper and the longest
+capture-status line, so a verified run recomputes the same evidence choice.
 
 ### Score and status
 
@@ -1600,8 +1771,8 @@ against the per-classification counts, then verifies summary and
 case/configuration scores against the run rows. Aggregates use only the latest
 completed effective outcome per selection. Disjoint `criteria_by_requirement`
 groups preserve MUST failures, SHOULD failures, and OPTIONAL telemetry.
-The README defines the
-[score formulas and aggregate denominators](../README.md#understand-scores).
+The reference defines the
+[score formulas and aggregate denominators](reference.md#understand-scores).
 
 | Situation | Status | Score |
 | --- | --- | --- |
@@ -1672,7 +1843,8 @@ the producing Forge release. The other core files serve distinct audit roles:
 - `plan.json`: exact canonical declared execution input;
 - `setup.json`: ordered action audit and bounded material setup resolutions;
 - `trajectory.json`: full selected, normalized, redacted ATIF trajectory;
-- `interaction.json`: driver turns, stop reason, and Ava audit;
+- `interaction.json`: driver turns with bounded tool results, stop reason, and
+  Ava audit;
 - `workspace-evidence.json`: exact requested bytes used by deterministic
   checks; and
 - `judge-evidence.json`: exact reduced transcript and workspace evidence made
