@@ -15,6 +15,7 @@ import type {
   HostCommandOptions,
   HostCommandRunner,
 } from '../processCommandRunner.ts';
+import { createOwnedWorkspace } from '../workspace.ts';
 import {
   FORGE_CLAUDE_CODE_VERSION,
   FORGE_CODEX_VERSION,
@@ -57,6 +58,7 @@ function fakeDocker(
   } = {},
 ): { runner: HostCommandRunner; calls: RecordedCall[] } {
   const calls: RecordedCall[] = [];
+  const mounts = new Map<string, string>();
   return {
     calls,
     runner: {
@@ -104,7 +106,75 @@ function fakeDocker(
           assert.match(dockerfile, /USER forge:forge/);
         }
         calls.push(call);
+        if (argv[1] === 'run') {
+          for (const argument of argv) {
+            const match = /^type=bind,source=([^,]+),target=([^,]+)/.exec(
+              argument,
+            );
+            if (match) mounts.set(match[2]!, match[1]!);
+          }
+        }
         await fixtureOptions.beforeResult?.(argv, options);
+        if (argv.includes('forge-workspace-helper')) {
+          const input = Buffer.from(options.stdin!);
+          const newline = input.indexOf(10);
+          const request = JSON.parse(input.subarray(0, newline).toString());
+          let value: unknown;
+          try {
+            if (request.operation === 'probe') value = request.nonce;
+            else {
+              const workspace = await createOwnedWorkspace(
+                mounts.get(request.root)!,
+              );
+              switch (request.operation) {
+                case 'write':
+                  await workspace.writeFile(
+                    request.path,
+                    input.subarray(newline + 1),
+                    { mode: request.mode },
+                  );
+                  value = null;
+                  break;
+                case 'read':
+                  value = Buffer.from(
+                    await workspace.readFile(request.path, {
+                      maxBytes: request.limit,
+                    }),
+                  ).toString('base64');
+                  break;
+                case 'inspect':
+                  value = await workspace.inspect(request.path);
+                  break;
+                case 'list':
+                  value = await workspace.listFiles({
+                    under: request.path,
+                    maxEntries: request.limit,
+                    excludeDirectoryNames: request.exclude,
+                  });
+                  break;
+              }
+            }
+            return {
+              stdout: JSON.stringify({ ok: true, value }),
+              stderr: '',
+              exitCode: 0,
+              durationMs: 1,
+            };
+          } catch (error) {
+            if (error instanceof WorkspaceEntryLimitError)
+              return {
+                stdout: JSON.stringify({
+                  ok: false,
+                  code: 'entry_limit',
+                  entries: error.entries,
+                }),
+                stderr: '',
+                exitCode: 0,
+                durationMs: 1,
+              };
+            throw error;
+          }
+        }
         const namedMissingExecutable =
           argv.includes('forge-executable-check') &&
           argv.at(-1) === fixtureOptions.missingExecutable;
@@ -651,7 +721,11 @@ describe('Forge Docker runtime', () => {
       () => prepared.commands.setup(['AGENT_SECRET']),
       /not available in setup scope/,
     );
-    const execs = docker.calls.filter((call) => call.argv[1] === 'exec');
+    const execs = docker.calls.filter(
+      (call) =>
+        call.argv[1] === 'exec' &&
+        !call.argv.includes('forge-workspace-helper'),
+    );
     assert.equal(execs.length, 4);
     const executableCheck = execs.find((call) =>
       call.argv.includes('forge-executable-check'),

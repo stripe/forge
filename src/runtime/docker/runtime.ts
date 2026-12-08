@@ -19,7 +19,6 @@ import type {
   RuntimePreflight,
   RuntimePreparation,
   SealedRuntime,
-  WorkspaceWriteOptions,
 } from '../../contracts/runtime.ts';
 import type {
   ForgeDockerRuntimeV1,
@@ -38,6 +37,11 @@ import {
   FORGE_RUNTIME_ASSET_DIGEST,
 } from './assets.ts';
 import { DockerCommandController } from './commandRunner.ts';
+import {
+  createDockerFilesystem,
+  FILESYSTEM_HELPER_SHA256,
+  readFilesystemHelper,
+} from './filesystem.ts';
 import { type DockerImageBuild, defineDockerImageBuild } from './imageBuild.ts';
 
 const DEFAULT_OPERATION_TIMEOUT_MS = 60_000;
@@ -306,6 +310,7 @@ export function createDockerRuntimeAdapter(
       );
       input.signal.throwIfAborted();
 
+      const helper = await readFilesystemHelper();
       const runRoot = await fs.mkdtemp(
         path.join(temporaryRoot, 'stripe-forge-run-'),
       );
@@ -339,14 +344,28 @@ export function createDockerRuntimeAdapter(
         ]);
       }
 
+      const containerName = containerNameFor(input.runId);
+      const filesystem = createDockerFilesystem({
+        dockerExecutable,
+        containerName,
+        hostCommands,
+        helper,
+        signal: input.signal,
+        timeoutMs: operationTimeoutMs,
+      });
+      let setupFinalized = false;
       let mutationOpen = true;
       const ownedWorkspace = await createOwnedWorkspace(workspaceRoot, {
         ...(filesystemIdentity.hostWriteOwner === undefined
           ? {}
           : { writeOwner: filesystemIdentity.hostWriteOwner }),
       });
-      const workspace = guardedWorkspace(ownedWorkspace, () => mutationOpen);
       const sealedWorkspace = readonlyWorkspace(ownedWorkspace);
+      const workspace = filesystem.workspace(
+        CONTAINER_WORKSPACE,
+        sealedWorkspace,
+        () => mutationOpen,
+      );
       const stateDirectories = new Map<string, MutableWorkspace>();
       const sealedStateDirectories = new Map<string, ReadonlyWorkspace>();
       const stateMounts: Array<{
@@ -392,8 +411,9 @@ export function createDockerRuntimeAdapter(
         });
         stateDirectories.set(
           requirement.id,
-          guardedWorkspace(
-            ownedState,
+          filesystem.workspace(
+            requirement.containerPath,
+            readonlyWorkspace(ownedState),
             () =>
               mutationOpen && (!requirement.sealAfterSetup || !setupFinalized),
           ),
@@ -408,7 +428,6 @@ export function createDockerRuntimeAdapter(
           sealAfterSetup: requirement.sealAfterSetup ?? false,
         });
       }
-      const containerName = containerNameFor(input.runId);
       const startArgv = (sealSetupState: boolean): readonly string[] =>
         dockerRunArgv({
           cidFile,
@@ -435,7 +454,9 @@ export function createDockerRuntimeAdapter(
           );
         }
         containerExists = true;
+        await filesystem.probe();
       } catch (error) {
+        await filesystem.close();
         const partialContainerId = await readContainerId(cidFile);
         await bestEffortRemoveContainer(
           dockerExecutable,
@@ -461,7 +482,6 @@ export function createDockerRuntimeAdapter(
         maximumOutputBytes: maximumCommandOutputBytes,
         maximumTimeoutMs: input.plan.limits.run_timeout_ms,
       });
-      let setupFinalized = false;
       let importsOpen = true;
       const activeImports = new Set<Promise<void>>();
       const activeImportTargets = new Set<string>();
@@ -491,6 +511,7 @@ export function createDockerRuntimeAdapter(
           // A started quiesce owns the stop barrier. Cleanup never races it.
           await sealedPromise?.catch(() => undefined);
           await waitForImports().catch(() => undefined);
+          await filesystem.close();
           await disposeRuntime({
             containerName,
             controller,
@@ -517,6 +538,7 @@ export function createDockerRuntimeAdapter(
           stateDirectories: sealedStateDirectories,
           metadata: Object.freeze({
             adapter: 'forge/docker',
+            filesystemHelperSha256: `sha256:${FILESYSTEM_HELPER_SHA256}`,
             claudeCodeVersion:
               image.bundle?.tools.claudeCode ?? FORGE_CLAUDE_CODE_VERSION,
             codexVersion: image.bundle?.tools.codex ?? FORGE_CODEX_VERSION,
@@ -622,6 +644,7 @@ export function createDockerRuntimeAdapter(
           }
           importsOpen = false;
           await waitForImports();
+          await filesystem.pause();
           await controller.finalizeSetupAndWait();
           setupFinalized = true;
           if (stateMounts.some(({ sealAfterSetup }) => sealAfterSetup)) {
@@ -687,6 +710,7 @@ export function createDockerRuntimeAdapter(
               throw error;
             }
           }
+          filesystem.resume();
           await assertExecutablesAvailable(
             controller.finalizedWithoutCredentials(),
             executableRequirements,
@@ -703,6 +727,7 @@ export function createDockerRuntimeAdapter(
           importsOpen = false;
           sealedPromise ??= (async () => {
             await waitForImports();
+            await filesystem.pause();
             await controller.closeAndWait();
             const stopped = await hostCommands.run(
               [dockerExecutable, 'stop', '--time', '10', containerName],
@@ -716,6 +741,7 @@ export function createDockerRuntimeAdapter(
                 'Docker could not quiesce the Forge runtime container.',
               );
             }
+            filesystem.seal();
             return sealedRuntime();
           })();
           return sealedPromise;
@@ -736,27 +762,6 @@ function credentialEnvironmentNamesForScope(
       .map(([name]) => name)
       .sort(compareCodeUnits),
   );
-}
-
-function guardedWorkspace(
-  workspace: MutableWorkspace,
-  canMutate: () => boolean,
-): MutableWorkspace {
-  return Object.freeze({
-    inspect: workspace.inspect,
-    readFile: workspace.readFile,
-    listFiles: workspace.listFiles,
-    async writeFile(
-      relativePath: string,
-      body: Uint8Array,
-      options?: WorkspaceWriteOptions,
-    ) {
-      if (!canMutate()) {
-        throw new Error('Runtime workspace has been quiesced.');
-      }
-      await workspace.writeFile(relativePath, body, options);
-    },
-  });
 }
 
 function readonlyWorkspace(workspace: MutableWorkspace): ReadonlyWorkspace {

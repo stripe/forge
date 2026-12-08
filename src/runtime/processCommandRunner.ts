@@ -4,6 +4,8 @@ import type { CommandResult } from '../contracts/command.ts';
 import { CommandExecutionError } from '../contracts/command.ts';
 
 export interface HostCommandOptions {
+  /** Bounded bytes delivered to stdin, followed by EOF. Custom runners must forward them. */
+  readonly stdin?: Uint8Array;
   readonly cwd?: string;
   readonly environment?: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
@@ -26,6 +28,13 @@ export function createHostCommandRunner(): HostCommandRunner {
       validateArgv(argv);
       positive(options.timeoutMs, 'timeoutMs');
       positive(options.maxOutputBytes, 'maxOutputBytes');
+      if (
+        options.stdin !== undefined &&
+        (!(options.stdin instanceof Uint8Array) ||
+          options.stdin.byteLength > 64 * 1024 * 1024 + 64 * 1024)
+      ) {
+        throw new TypeError('Host command stdin exceeds its byte limit.');
+      }
       options.signal?.throwIfAborted();
 
       return new Promise<CommandResult>((resolve, reject) => {
@@ -34,7 +43,11 @@ export function createHostCommandRunner(): HostCommandRunner {
           ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
           env: { ...process.env, ...options.environment },
           shell: false,
-          stdio: ['ignore', 'pipe', 'pipe'],
+          stdio: [
+            options.stdin === undefined ? 'ignore' : 'pipe',
+            'pipe',
+            'pipe',
+          ],
           detached: process.platform !== 'win32',
         });
         const stdout: Buffer[] = [];
@@ -75,10 +88,14 @@ export function createHostCommandRunner(): HostCommandRunner {
           }
         };
 
-        child.stdout.on('data', (chunk: Buffer) =>
+        child.stdin?.on('error', () => {
+          // The subprocess exit status is authoritative when it closes stdin early.
+        });
+        child.stdin?.end(options.stdin);
+        child.stdout!.on('data', (chunk: Buffer) =>
           capture(stdout, chunk, true),
         );
-        child.stderr.on('data', (chunk: Buffer) =>
+        child.stderr!.on('data', (chunk: Buffer) =>
           capture(stderr, chunk, false),
         );
         child.once('error', (cause) => {
