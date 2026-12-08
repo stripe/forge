@@ -27,6 +27,7 @@ const SYSTEM_SUBTYPE_RULES: ReadonlyMap<string, RecordRule> = new Map([
   ['stop_hook_summary', acceptIgnoredRecord],
   ['turn_duration', acceptIgnoredRecord],
   ['api_error', validateRetriedApiError],
+  ['local_command', validateLocalCommand],
 ]);
 const RECORD_TYPE_RULES: ReadonlyMap<string, RecordRule> = new Map([
   ['user', acceptConvertedRecord],
@@ -166,4 +167,16 @@ function validateRetriedApiError(
 ): void {
   if (record.source === 'request_retry') return;
   throw incompleteRecord(record, recordIndex, UNSUPPORTED_RECORD_MESSAGE);
+}
+
+function validateLocalCommand(
+  record: SessionRecord,
+  recordIndex: number,
+): void {
+  if (typeof record.content === 'string' && record.content !== '') return;
+  throw incompleteRecord(
+    record,
+    recordIndex,
+    'A Claude local command had no text content.',
+  );
 }

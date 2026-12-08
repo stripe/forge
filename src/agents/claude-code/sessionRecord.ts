@@ -14,6 +14,7 @@ export interface SessionRecord {
   type?: string;
   subtype?: string;
   source?: string;
+  content?: unknown;
   timestamp?: string;
   sessionId?: string;
   session_id?: string;
