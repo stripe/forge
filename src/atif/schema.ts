@@ -268,104 +268,118 @@ const StepSchema = z
     }
   });
 
-let TrajectorySchema: z.ZodType<AtifTrajectoryV1_8>;
+const TrajectoryObjectSchema = z
+  .object({
+    schema_version: z.literal(ATIF_SCHEMA_VERSION),
+    session_id: NonEmptyStringSchema.nullish(),
+    trajectory_id: NonEmptyStringSchema.nullish(),
+    agent: AgentSchema,
+    steps: z.array(StepSchema).min(1),
+    notes: z.string().nullish(),
+    final_metrics: FinalMetricsSchema.nullish(),
+    continued_trajectory_ref: NonEmptyStringSchema.nullish(),
+    extra: JsonObjectSchema.nullish(),
+    subagent_trajectories: z.array(z.lazy(() => TrajectorySchema)).nullish(),
+  })
+  .strict();
 
-TrajectorySchema = z.lazy(() =>
-  z
-    .object({
-      schema_version: z.literal(ATIF_SCHEMA_VERSION),
-      session_id: NonEmptyStringSchema.nullish(),
-      trajectory_id: NonEmptyStringSchema.nullish(),
-      agent: AgentSchema,
-      steps: z.array(StepSchema).min(1),
-      notes: z.string().nullish(),
-      final_metrics: FinalMetricsSchema.nullish(),
-      continued_trajectory_ref: NonEmptyStringSchema.nullish(),
-      extra: JsonObjectSchema.nullish(),
-      subagent_trajectories: z.array(TrajectorySchema).nullish(),
-    })
-    .strict()
-    .superRefine((trajectory, context) => {
-      for (const [index, step] of trajectory.steps.entries()) {
-        const expected = index + 1;
-        if (step.step_id !== expected) {
-          context.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ['steps', index, 'step_id'],
-            message: `step_id must be sequential from 1; expected ${expected}`,
-          });
-        }
-      }
-
-      if (
-        trajectory.final_metrics?.total_steps != null &&
-        trajectory.final_metrics.total_steps !== trajectory.steps.length &&
-        !trajectory.notes?.trim()
-      ) {
+const TrajectorySchema: z.ZodType<AtifTrajectoryV1_8> =
+  TrajectoryObjectSchema.superRefine((trajectory, context) => {
+    for (const [index, step] of trajectory.steps.entries()) {
+      const expected = index + 1;
+      if (step.step_id !== expected) {
         context.addIssue({
           code: z.ZodIssueCode.custom,
-          path: ['final_metrics', 'total_steps'],
-          message:
-            'A total_steps value different from steps.length must be explained in notes',
+          path: ['steps', index, 'step_id'],
+          message: `step_id must be sequential from 1; expected ${expected}`,
         });
       }
+    }
 
-      const embeddedIds = new Set<string>();
-      for (const [index, subagent] of (
-        trajectory.subagent_trajectories ?? []
-      ).entries()) {
-        if (subagent.trajectory_id == null) {
-          context.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ['subagent_trajectories', index, 'trajectory_id'],
-            message: 'trajectory_id is required on an embedded subagent',
-          });
-          continue;
-        }
-        if (embeddedIds.has(subagent.trajectory_id)) {
-          context.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ['subagent_trajectories', index, 'trajectory_id'],
-            message:
-              'trajectory_id must be unique within subagent_trajectories',
-          });
-        }
-        embeddedIds.add(subagent.trajectory_id);
+    if (
+      trajectory.final_metrics?.total_steps != null &&
+      trajectory.final_metrics.total_steps !== trajectory.steps.length &&
+      !trajectory.notes?.trim()
+    ) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['final_metrics', 'total_steps'],
+        message:
+          'A total_steps value different from steps.length must be explained in notes',
+      });
+    }
+
+    const embeddedIds = new Set<string>();
+    for (const [index, subagent] of (
+      trajectory.subagent_trajectories ?? []
+    ).entries()) {
+      if (subagent.trajectory_id == null) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['subagent_trajectories', index, 'trajectory_id'],
+          message: 'trajectory_id is required on an embedded subagent',
+        });
+        continue;
       }
+      if (embeddedIds.has(subagent.trajectory_id)) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['subagent_trajectories', index, 'trajectory_id'],
+          message: 'trajectory_id must be unique within subagent_trajectories',
+        });
+      }
+      embeddedIds.add(subagent.trajectory_id);
+    }
 
-      for (const [stepIndex, step] of trajectory.steps.entries()) {
-        for (const [resultIndex, result] of (
-          step.observation?.results ?? []
+    for (const [stepIndex, step] of trajectory.steps.entries()) {
+      for (const [resultIndex, result] of (
+        step.observation?.results ?? []
+      ).entries()) {
+        for (const [referenceIndex, reference] of (
+          result.subagent_trajectory_ref ?? []
         ).entries()) {
-          for (const [referenceIndex, reference] of (
-            result.subagent_trajectory_ref ?? []
-          ).entries()) {
-            if (
-              reference.trajectory_id != null &&
-              reference.trajectory_path == null &&
-              !embeddedIds.has(reference.trajectory_id)
-            ) {
-              context.addIssue({
-                code: z.ZodIssueCode.custom,
-                path: [
-                  'steps',
-                  stepIndex,
-                  'observation',
-                  'results',
-                  resultIndex,
-                  'subagent_trajectory_ref',
-                  referenceIndex,
-                  'trajectory_id',
-                ],
-                message:
-                  'An embedded subagent reference must resolve to subagent_trajectories',
-              });
-            }
+          if (
+            reference.trajectory_id != null &&
+            reference.trajectory_path == null &&
+            !embeddedIds.has(reference.trajectory_id)
+          ) {
+            context.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: [
+                'steps',
+                stepIndex,
+                'observation',
+                'results',
+                resultIndex,
+                'subagent_trajectory_ref',
+                referenceIndex,
+                'trajectory_id',
+              ],
+              message:
+                'An embedded subagent reference must resolve to subagent_trajectories',
+            });
           }
         }
       }
-    }),
-) as z.ZodType<AtifTrajectoryV1_8>;
+    }
+  }) as z.ZodType<AtifTrajectoryV1_8>;
+
+export const ATIF_FIELD_NAMES: ReadonlySet<string> = new Set(
+  [
+    TrajectoryObjectSchema,
+    AgentSchema,
+    StepSchema,
+    ToolCallSchema,
+    ObservationSchema,
+    ObservationResultSchema,
+    SubagentTrajectoryRefSchema,
+    MetricsSchema,
+    FinalMetricsSchema,
+    ...ContentPartSchema.options,
+    ImageSourceSchema,
+    AudioSourceSchema,
+  ].flatMap((schema) => Object.keys(schema.shape)),
+);
 
 /** Internal boundary that keeps Zod out of the public function signatures. */
 export function parseAtifSchema(input: unknown): AtifTrajectoryV1_8 {
