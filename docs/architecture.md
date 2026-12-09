@@ -812,8 +812,10 @@ Active workspace and declared-state operations (`writeFile`, `readFile`,
 `inspect`, and `listFiles`) run through a packaged Node helper inside Docker.
 Forge sends requests and write bytes through stdin to `docker exec`, using a
 clean environment. The helper retains directory handles and refuses symlink
-traversal, so paths resolve inside the container. The helper shares the agent's
-user and resources, so its output and workspace contents remain untrusted.
+traversal, so paths resolve inside the container. Linux-specific filesystem
+operations stay inside Docker, preserving support for Linux and macOS hosts.
+The helper shares the agent's user and resources, so its output and workspace
+contents remain untrusted.
 Its digest is recorded as `filesystemHelperSha256` in runtime metadata.
 
 Each call starts a helper process. Active transfers are capped at 64 MiB per
