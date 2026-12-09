@@ -781,8 +781,9 @@ Your Dockerfile must provide (see [Forge's recipe](https://github.com/stripe/for
 
 - Non-root `forge:forge`, using the supplied `FORGE_UID` build argument and GID
   `10001`, with `HOME=/home/forge` and `/workspace`.
-- `/bin/sh`, Node 22+ at `/usr/local/bin/node`, Git, curl, and all three
+- `/bin/sh`, `/usr/bin/env`, Node 22+ at `/usr/local/bin/node`, Git, curl, and all three
   declared agent CLIs on `PATH`.
+- Linux `/proc/self/fd` for descriptor-relative filesystem operations.
 - An entrypoint/CMD that keeps the container running under the restrictions below.
 
 Before creating the eval workspace, Forge probes startup/shutdown, identity,
@@ -806,6 +807,22 @@ metadata alongside the immutable image ID. Forge limits CPU, memory, processes,
 and writable `/tmp`; drops Linux capabilities; blocks privilege escalation;
 and does not mount the Docker socket. Commands go through `docker exec` as
 argument lists, without an implicit shell.
+
+Active workspace and declared-state operations (`writeFile`, `readFile`,
+`inspect`, and `listFiles`) run through a packaged Node helper inside Docker.
+Forge sends requests and write bytes through stdin to `docker exec`, using a
+clean environment. The helper retains directory handles and refuses symlink
+traversal, so paths resolve inside the container. Linux-specific filesystem
+operations stay inside Docker, preserving support for Linux and macOS hosts.
+The helper shares the agent's user and resources, so its output and workspace
+contents remain untrusted.
+Its digest is recorded as `filesystemHelperSha256` in runtime metadata.
+
+Each call starts a helper process. Active transfers are capped at 64 MiB per
+file and listings at 100,000 entries; larger explicit limits are rejected.
+Custom `hostCommands` runners must forward `HostCommandOptions.stdin` as bytes
+and then close stdin. Preparation checks this and rejects incompatible runners.
+The helper ships with Forge; custom images need only the prerequisites above.
 
 #### Run-owned paths and mounts
 
@@ -860,13 +877,17 @@ settings writes or host cleanup.
 - **Setup:** All bind mounts are writable. A state mount goes under
   `/home/forge`, or under `/opt` when it will be sealed.
 - **Agent interaction:** `finalizeSetup` closes imports, stops admission of new
-  setup commands, and waits for active setup commands. If state must be sealed,
-  Forge starts a new container with the same host files and makes only those
-  state mounts read-only. Otherwise it keeps the setup container. Forge then
+  setup commands, and waits for active commands and filesystem operations.
+  If state must be sealed, Forge starts a new container with the same host files
+  and makes only those state mounts read-only. Otherwise it keeps the setup
+  container. Forge then
   verifies that every declared executable resolves to a regular file executable
-  by the final container user. No files are copied.
-- **Finish:** `quiesce` stops commands and the container before Forge reads
-  evidence; `dispose` removes the container and `R`.
+  by the final container user. Filesystem access resumes for agent interaction;
+  sealed state rejects writes. No files are copied.
+- **Finish:** `quiesce` stops new operations, waits for active commands and
+  filesystem operations, then stops the container. Evidence reads use host-side
+  read-only workspace and state views without a running container. `dispose`
+  removes the container and `R`.
 
 Trusted host code can use `PreparedRuntime.importHostFile` during setup to copy
 a SHA-256-verified file into declared state. Setup actions and agents cannot

@@ -197,7 +197,17 @@ describe('standalone Docker image builds', () => {
                 : 0;
             return {
               exitCode,
-              stdout: argv[1] === 'image' ? `sha256:${'a'.repeat(64)}` : '',
+              stdout:
+                argv[1] === 'image'
+                  ? `sha256:${'a'.repeat(64)}`
+                  : argv.includes('forge-workspace-helper')
+                    ? JSON.stringify({
+                        ok: true,
+                        value: JSON.parse(
+                          Buffer.from(options.stdin!).toString(),
+                        ).nonce,
+                      })
+                    : '',
               stderr: '',
               durationMs: 0,
             };
