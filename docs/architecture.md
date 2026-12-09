@@ -808,24 +808,20 @@ and writable `/tmp`; drops Linux capabilities; blocks privilege escalation;
 and does not mount the Docker socket. Commands go through `docker exec` as
 argument lists, without an implicit shell.
 
-While a container is active, workspace and declared-state `writeFile`,
-`readFile`, `inspect`, and `listFiles` execute a packaged, digest-verified Node
-helper inside it. Each operation uses `docker exec` with a clean environment,
-passes requests and file bytes through stdin, and pins directory components
-with no-follow directory handles. Container-controlled paths are therefore
-resolved in the container's filesystem namespace. This works on Linux hosts
-and macOS through Docker Desktop; the host needs no Linux-specific filesystem
-API. The helper source travels with the package, not the custom image.
+Active workspace and declared-state operations (`writeFile`, `readFile`,
+`inspect`, and `listFiles`) run through a packaged Node helper inside Docker.
+Forge sends requests and write bytes through stdin to `docker exec`, using a
+clean environment. The helper retains directory handles and refuses symlink
+traversal, so paths resolve inside the container. Linux-specific filesystem
+operations stay there; macOS hosts use Docker Desktop. The helper shares the
+agent's user and resources, so its output and workspace contents remain untrusted.
+Its digest is recorded as `filesystemHelperSha256` in runtime metadata.
 
-Active filesystem transfers are limited to 64 MiB per file and listings to
-100,000 entries; explicit options above these limits are rejected. Each call
-starts a helper process, adding Docker execution overhead. Custom
-`hostCommands` runners must forward `HostCommandOptions.stdin` as bytes followed
-by EOF; preparation probes that transport and rejects an unusable runner.
-The helper has no credential environment, but shares the container user and
-resources with evaluated code: it is not an integrity boundary against that
-code and does not make workspace contents trusted. Runtime metadata records
-its digest as `filesystemHelperSha256`.
+Each call starts a helper process. Active transfers are capped at 64 MiB per
+file and listings at 100,000 entries; larger explicit limits are rejected.
+Custom `hostCommands` runners must forward `HostCommandOptions.stdin` as bytes
+and then close stdin. Preparation checks this and rejects incompatible runners.
+The helper ships with Forge; custom images need only the prerequisites above.
 
 #### Run-owned paths and mounts
 
@@ -880,17 +876,17 @@ settings writes or host cleanup.
 - **Setup:** All bind mounts are writable. A state mount goes under
   `/home/forge`, or under `/opt` when it will be sealed.
 - **Agent interaction:** `finalizeSetup` closes imports, stops admission of new
-  setup commands, and drains active filesystem operations and setup commands.
-  If state must be sealed,
-  Forge starts a new container with the same host files and makes only those
-  state mounts read-only. Otherwise it keeps the setup container. Forge then
+  setup commands, and waits for active commands and filesystem operations.
+  If state must be sealed, Forge starts a new container with the same host files
+  and makes only those state mounts read-only. Otherwise it keeps the setup
+  container. Forge then
   verifies that every declared executable resolves to a regular file executable
   by the final container user. Filesystem access resumes for agent interaction;
   sealed state rejects writes. No files are copied.
-- **Finish:** `quiesce` closes mutation admission, drains filesystem operations
-  and commands, and stops the container before exposing confined host-side
-  read-only workspace and state views for evidence. Those reads do not need a
-  running container. `dispose` removes the container and `R`.
+- **Finish:** `quiesce` stops new operations, waits for active commands and
+  filesystem operations, then stops the container. Evidence reads use host-side
+  read-only workspace and state views without a running container. `dispose`
+  removes the container and `R`.
 
 Trusted host code can use `PreparedRuntime.importHostFile` during setup to copy
 a SHA-256-verified file into declared state. Setup actions and agents cannot

@@ -598,8 +598,8 @@ those two sides.
 
 | File | Main symbols | Role and relationships |
 | --- | --- | --- |
-| [`workspace.ts`](https://github.com/stripe/forge/blob/main/src/runtime/workspace.ts) | `createOwnedWorkspace` | Host-backed workspace with path validation, stable listing, bounded reads, and atomic writes. Docker uses read-only projections after stopping the container; it does not use host path writes against active container-writable trees. |
-| [`processCommandRunner.ts`](https://github.com/stripe/forge/blob/main/src/runtime/processCommandRunner.ts) | `createHostCommandRunner` | Shell-free host subprocess runner with bounded binary stdin, timeout, output cap, abort, and process-tree termination. Custom Docker runners must forward stdin. |
+| [`workspace.ts`](https://github.com/stripe/forge/blob/main/src/runtime/workspace.ts) | `createOwnedWorkspace` | Host filesystem implementation. Docker exposes read-only views for evidence after stopping the container. |
+| [`processCommandRunner.ts`](https://github.com/stripe/forge/blob/main/src/runtime/processCommandRunner.ts) | `createHostCommandRunner` | Shell-free host subprocess runner with binary stdin, timeout, output cap, abort, and process-tree termination. |
 
 ### `src/runtime/docker`
 
@@ -609,8 +609,8 @@ those two sides.
 | [`hostFileImport.ts`](https://github.com/stripe/forge/blob/main/src/runtime/hostFileImport.ts) | `importHostFileIntoState` | Streams and verifies trusted host file imports into declared run-owned state. |
 | [`platform.ts`](https://github.com/stripe/forge/blob/main/src/runtime/docker/platform.ts) | `detectDockerRuntimePlatform` | Queries the selected Docker server and maps its architecture to the concrete platform used when planning an authored `native` experiment. |
 | [`commandRunner.ts`](https://github.com/stripe/forge/blob/main/src/runtime/docker/commandRunner.ts) | `DockerCommandController` | Implements scoped `CommandRunner`s over `docker exec`, creates temporary env files, tracks active commands, and closes setup/all command authority at lifecycle barriers. |
-| [`filesystem.ts`](https://github.com/stripe/forge/blob/main/src/runtime/docker/filesystem.ts) | `createDockerFilesystem` | Runs active workspace/state operations in the container with a clean environment and bounded stdin protocol; drains operations at lifecycle barriers and switches to host read-only views after quiescence. |
-| [`assets/workspace.cjs`](https://github.com/stripe/forge/blob/main/src/runtime/docker/assets/workspace.cjs) | Container filesystem helper | Digest-verified package asset passed to Node inside the container; uses no-follow directory handles for reads, listings, and atomic writes. |
+| [`filesystem.ts`](https://github.com/stripe/forge/blob/main/src/runtime/docker/filesystem.ts) | `createDockerFilesystem` | Routes active workspace/state operations into Docker and coordinates them with setup finalization and shutdown. |
+| [`assets/workspace.cjs`](https://github.com/stripe/forge/blob/main/src/runtime/docker/assets/workspace.cjs) | Container filesystem helper | Packaged Node helper for container-side filesystem operations; retains directory handles and refuses symlink traversal. |
 | [`imageBuild.ts`](https://github.com/stripe/forge/blob/main/src/runtime/docker/imageBuild.ts) | `defineDockerImageBuild` | Validates, hashes, and freezes explicit standalone Dockerfile/context/tool-version bundles; the runtime builds and probes their compatibility. |
 | [`assets.ts`](https://github.com/stripe/forge/blob/main/src/runtime/docker/assets.ts) | CLI version and asset digest constants | Consumed by Docker runtime and built-in agent adapters for pin verification. Updated with packaged assets. |
 | [`assets/Dockerfile`](https://github.com/stripe/forge/blob/main/src/runtime/docker/assets/Dockerfile) | Forge-owned image | Installs the pinned CLIs and runtime dependencies. Copied into the package at build time. |
