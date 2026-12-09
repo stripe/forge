@@ -1,5 +1,6 @@
 import type { AgentDiagnosticsCapture } from '../diagnostics/agent.ts';
 import type { AgentSelectionV1, ResolvedRunPlanV1 } from '../model/types.ts';
+import type { OpenRouterSearchResponse } from '../webSearch/openRouterUsage.ts';
 import type { CommandRunner } from './command.ts';
 import type { EnvironmentSpecification } from './credentials.ts';
 import type { RunInputProvider } from './inputs.ts';
@@ -45,6 +46,8 @@ export interface AgentTurn {
   readonly toolCalls: readonly AgentToolCall[];
   readonly costUsd?: number;
   readonly usage?: AgentTokenUsage;
+  /** Optional content-free raw provider observations for this invocation. */
+  readonly openRouterSearch?: readonly OpenRouterSearchResponse[];
 }
 
 /** Coding-agent identity recorded in ATIF independently of adapter provenance. */

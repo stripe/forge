@@ -42,6 +42,7 @@ import {
 } from '../model/types.ts';
 import { MAX_ERROR_MESSAGE_CHARACTERS } from '../security/errorMessage.ts';
 import { serializeCanonicalJson } from '../serialization.ts';
+import { OpenRouterSearchResultSchema } from '../webSearch/openRouterUsage.ts';
 import {
   assertCompatibleForgeVersion,
   parseForgeBuildIdentity,
@@ -700,6 +701,7 @@ const runResultFields = {
     .object({
       provider: z.literal('forge/web-search'),
       native_search: z.literal('disabled'),
+      openrouter: OpenRouterSearchResultSchema.optional(),
       usage: z
         .object({
           usage_complete: z.boolean(),
@@ -714,6 +716,7 @@ const runResultFields = {
         .strict(),
     })
     .strict()
+    .or(OpenRouterSearchResultSchema)
     .optional(),
   plugin_installations: z
     .array(z.unknown().transform(parseAgentPluginInstallationReceipt))

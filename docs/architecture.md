@@ -1160,7 +1160,8 @@ scores. There is no pricing;
 these counters are the input for future cost estimation. They are stored per
 eval and are not yet aggregated into experiment reports. Completed-run
 verification binds the condition and setup receipt to the plan. Without the
-action, the result field is absent and no search credential is resolved.
+action, no host-search credential is resolved; OpenCode's separate OpenRouter
+observation below can still populate the result field.
 
 The upstream URL, provider revision, search index, and returned page contents
 are not pinned or saved by this feature. Source links are discovery evidence;
@@ -1295,8 +1296,50 @@ prove a search executed.
 For OpenRouter search, the pinned compatible SDK drops structured `annotations`
 (`url_citation`) before OpenCode emits stream parts or exports. Inline cited
 URLs remain assistant text in the driver reply, ATIF, and judge projection;
-annotation-only results are unavailable. Forge fabricates neither citations nor
-local search tool calls and still rejects unknown parts.
+annotation contents remain unavailable there. The pinned plugin also wraps the
+`forge` provider's fetch function in memory, observing raw JSON or SSE response
+bytes before SDK parsing and forwarding the bytes unchanged. It records no
+bodies, URLs, headers, citation contents, or cost estimates. Forge fabricates
+neither citations nor local search tool calls and still rejects unknown parts.
+
+For selected OpenRouter search, `result.json.web_search` has `provider:
+"openrouter"`, the selected `engine`, `usage`, and `responses`. Each response
+records a one-based `turn` (Forge invocation), a one-based `response` (HTTP
+attempt within that invocation, including retries and auxiliary requests), and
+its own `usage`. The containing result supplies run and session identity.
+When `forge/web-search` is also selected, its existing result fields remain and
+the separate OpenRouter record is nested under `web_search.openrouter`.
+
+`usage.requests` reads
+[`usage.server_tool_use_details.web_search_requests`](https://openrouter.ai/docs/guides/features/server-tools#usage-tracking)
+(also accepting the `server_tool_use` spelling). These are search queries,
+including reported provider-native searches, rather than OpenRouter tool-call
+counts. `usage.citations` counts distinct structured `url_citation` annotations
+within a response and choice, including streaming deltas. Identical repeated
+annotations are counted once; counts are not unique URLs or search results.
+OpenRouter documents no returned-results counter. No count is inferred from
+citations, cost, a requested tool, or a missing usage object. An explicit zero
+is retained. Missing or invalid counts remain null. `usage_complete` is inside
+`usage`, as with the host bridge, and is false when capture or either counter
+is unavailable. Numeric run totals retain confirmed partial sums; overflow
+becomes null. These observations do not affect evidence selection or scoring,
+and experiment reports do not aggregate them.
+
+Before each invocation the adapter writes a fresh marker in declared state;
+the plugin saves content-free observations there, and the adapter accepts only
+that marker. Missing, stale, malformed, failed, or oversized receipts leave the
+invocation unknown without rejecting a completed turn. JSON bodies and pending
+SSE data are bounded to 1 MiB, response streams to 16 MiB, and receipts to
+2,000 attempts and 1 MiB. Streaming capture requires a finish reason and
+`[DONE]`; interrupted responses remain unknown. At most 2,000 response details
+are retained per run; a detail cap makes usage incomplete. Attempts that fail
+before a completed Forge invocation are not committed. Auxiliary calls and
+searches in other processes cannot be reliably attributed to a root assistant
+message. The agent can modify its writable state, so these are provider
+observations, not tamper-proof network attestations. Search counts establish
+reported activity, not that the model read or used a source. Live verification
+of this transport path remains required before relying on a particular model
+and endpoint.
 
 A workspace `opencode.json` is ignored. Automatic project configuration,
 external skill, and AGENTS.md/CLAUDE.md discovery are disabled or unsupported.

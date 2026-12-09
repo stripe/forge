@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { z } from 'zod';
 import type {
   AgentAdapter,
   AgentNativeArtifactUnavailableReason,
@@ -14,6 +16,7 @@ import type { AgentSelectionV1 } from '../../model/types.ts';
 import { FORGE_OPENCODE_VERSION } from '../../runtime/docker/assets.ts';
 import { createAgentModelProbe } from '../../validation/agentProbe.ts';
 import { FORGE_VERSION } from '../../version.ts';
+import { OpenRouterSearchResponseSchema } from '../../webSearch/openRouterUsage.ts';
 import {
   createInvocationCapture,
   runCapturedAgentCommand,
@@ -48,6 +51,7 @@ import {
   WEB_SEARCH_PLUGIN,
   WEB_SEARCH_PLUGIN_PATH,
   WEB_SEARCH_TRANSFORM_REQUIRED,
+  WEB_SEARCH_USAGE_PATH,
 } from './webSearchPlugin.ts';
 
 export interface OpenCodeAdapterOptions {
@@ -300,6 +304,25 @@ export function createOpenCodeAdapter(
             throw new Error('OpenCode session cannot accept concurrent turns.');
           sending = true;
           try {
+            const searchInvocation = randomUUID();
+            const captureSearch =
+              context.selection.model_profile?.web_search !== undefined;
+            if (captureSearch) {
+              // A new invocation marker prevents a missing capture reusing a prior turn.
+              // A failed write still allows the turn; its observation remains unknown.
+              try {
+                await state.writeFile(
+                  WEB_SEARCH_USAGE_PATH,
+                  Buffer.from(JSON.stringify({
+                    invocation: searchInvocation,
+                    responses: [],
+                  })),
+                  { mode: 0o600 },
+                );
+              } catch {
+                /* Optional accounting. */
+              }
+            }
             // Invalidate before any mutation: failed export must never expose an earlier turn.
             await invalidateOpenCodeExport(state);
             await state.writeFile('config.json', Buffer.from(config), {
@@ -370,6 +393,28 @@ export function createOpenCodeAdapter(
               },
             });
             currentSessionId = turn.sessionId;
+            let searchResponses;
+            if (captureSearch) {
+              try {
+                const bytes = await state.readFile(WEB_SEARCH_USAGE_PATH, {
+                  maxBytes: 1024 * 1024,
+                });
+                const observed = z
+                  .object({
+                    invocation: z.literal(searchInvocation),
+                    responses: z.array(OpenRouterSearchResponseSchema).min(1).max(2_000),
+                  })
+                  .strict()
+                  .parse(JSON.parse(Buffer.from(bytes).toString('utf8')));
+                if (observed.responses.some(
+                  (item, index) => item.response !== index + 1,
+                ))
+                  throw new Error();
+                searchResponses = observed.responses;
+              } catch {
+                /* Missing, malformed, stale, or oversized means unknown. */
+              }
+            }
             const onNativeArtifactUnavailable = (
               reason: AgentNativeArtifactUnavailableReason,
             ) => context.diagnostics?.nativeSessionUnavailable?.(reason);
@@ -405,7 +450,12 @@ export function createOpenCodeAdapter(
               );
             }
             signal.throwIfAborted();
-            return turn;
+            return {
+              ...turn,
+              ...(searchResponses === undefined
+                ? {}
+                : { openRouterSearch: searchResponses }),
+            };
           } finally {
             sending = false;
           }

@@ -34,6 +34,7 @@ import type {
   Sha256Digest,
 } from '../model/types.ts';
 import type { ForgeBuildIdentity } from '../version.ts';
+import type { OpenRouterSearchResult } from '../webSearch/openRouterUsage.ts';
 
 export const MAX_SETUP_ARTIFACT_BYTES = 2 * 1024 * 1024;
 
@@ -343,10 +344,11 @@ export interface WebSearchUsageV1 {
 }
 
 interface RunResultCommon {
-  readonly web_search?: {
+  readonly web_search?: OpenRouterSearchResult | {
     readonly provider: 'forge/web-search';
     readonly native_search: 'disabled';
     readonly usage: WebSearchUsageV1;
+    readonly openrouter?: OpenRouterSearchResult;
   };
   readonly run_id: string;
   readonly selection: RunSelection;

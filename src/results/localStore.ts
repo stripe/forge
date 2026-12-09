@@ -492,9 +492,24 @@ function verifySetupArtifact(
     );
   }
 
-  if (hasWebSearch(plan) !== (result.web_search !== undefined))
+  const search = result.web_search;
+  if (hasWebSearch(plan) !== (search?.provider === 'forge/web-search'))
     throw new ArtifactStoreError(
       'Result web search condition does not match plan.json.',
+    );
+  const routerSearch =
+    search?.provider === 'openrouter' ? search : search?.openrouter;
+  if (
+    routerSearch !== undefined && (
+      plan.agent.adapter !== 'opencode' ||
+      routerSearch.engine !== plan.agent.model_profile?.web_search?.engine ||
+      routerSearch.responses.some(
+        (response) => response.turn > result.interaction.turn_count,
+      )
+    )
+  )
+    throw new ArtifactStoreError(
+      'OpenRouter search observation does not match plan.json.',
     );
 
   const pluginInstallations: ReturnType<

@@ -492,7 +492,7 @@ pins one. To pin it, add one optional line, `upstream_providers`, a list of
 provider slugs in preference order (1 to 16 unique slugs):
 
 ```yaml
-- { adapter: opencode, provider: openai-compatible, model: openrouter-gemini-4-argon,
+- { adapter: opencode, provider: openai-compatible, model: vendor/model,
     endpoint: openrouter, upstream_providers: [google-vertex], model_profile: { ... } }
 ```
 
@@ -507,7 +507,7 @@ To give an OpenRouter-served model OpenRouter's server-side web search, add
 `web_search` to its `model_profile`:
 
 ```yaml
-- { adapter: opencode, provider: openai-compatible, model: openrouter-gemini-4-argon,
+- { adapter: opencode, provider: openai-compatible, model: vendor/model,
     endpoint: openrouter,
     model_profile: { ..., web_search: { engine: native } } }
 ```
@@ -522,10 +522,15 @@ with `upstream_providers`; the request then carries both the `provider` pin and
 the search tool. If the plugin fails to load, the request is not sent. The
 engine is part of selection identity and is recorded in `plan.json` and the
 selection copy in `result.json`. Inline citations in the assistant's text reach
-the reply, trajectory, and judge. The pinned SDK drops structured
-`url_citation` annotations, so annotation-only results are unavailable, and
-Forge records no search tool call. Selecting search does not prove a search
-executed. Selections without `web_search` are unchanged.
+the reply, trajectory, and judge. Forge captures raw provider search-query counts
+and structured citation counts before the SDK drops them, under
+`result.json.web_search` with `provider: "openrouter"`, the selected `engine`,
+`usage`, and per-response records keyed by Forge turn. A positive
+`usage.requests` confirms provider-reported search activity; missing counts stay
+`null` with `usage.usage_complete: false`. Selecting search alone still does not
+prove use. Citation contents remain unavailable to the judge, and Forge adds no
+local search tool call. See the [adapter contract](docs/architecture.md#coding-agent-adapters)
+for counting and capture limits. Selections without `web_search` are unchanged.
 
 Names use lowercase letters, digits, and underscores; the credential reference
 is `opencode.endpoint.<name>.api-key`. Selections without `endpoint` keep

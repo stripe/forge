@@ -35,6 +35,7 @@ import {
 import {
   WEB_SEARCH_PLUGIN,
   WEB_SEARCH_PLUGIN_SHA256,
+  WEB_SEARCH_USAGE_PATH,
 } from './webSearchPlugin.ts';
 
 const selection = {
@@ -407,6 +408,27 @@ describe('OpenCode adapter', () => {
         );
       }
     }
+  });
+  it('binds search receipts to the current invocation and never reuses a prior turn', async () => {
+    let invocation = 0;
+    const test = await fixture(async (argv) => {
+      if (argv.includes('export')) return result('', 1);
+      invocation += 1;
+      const state = test.state.mutable;
+      const receipt = JSON.parse(Buffer.from(await state.readFile(WEB_SEARCH_USAGE_PATH)).toString());
+      if (invocation !== 2) await state.writeFile(WEB_SEARCH_USAGE_PATH, Buffer.from(JSON.stringify({
+        invocation: invocation === 3 ? 'stale-invocation' : receipt.invocation,
+        responses: [{ response: 1, usage: { usage_complete: true, requests: 2, citations: 1 } }],
+      })));
+      return result(openCodeStream({ prompt: 'Do it', response: 'Done' }));
+    });
+    const session = await test.adapter.openSession({ ...test.context, selection: {
+      ...selection, model_profile: { ...OPEN_CODE_MODEL_PROFILE, web_search: { engine: 'exa' } },
+    } });
+    const send = () => session.send('Do it', { signal: test.context.signal });
+    assert.equal((await send()).openRouterSearch?.[0]?.usage.requests, 2);
+    assert.equal((await send()).openRouterSearch, undefined);
+    assert.equal((await send()).openRouterSearch, undefined);
   });
   it('preserves prompt bytes and resumes only the observed session', async () => {
     const test = await fixture();

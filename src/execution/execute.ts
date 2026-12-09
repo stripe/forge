@@ -142,7 +142,7 @@ import {
   type SetupArtifactV1,
   type WorkspaceEvidenceV1,
 } from '../results/index.ts';
-import type { CompletionCallTotalsV1 } from '../results/types.ts';
+import type { CompletionCallTotalsV1, WebSearchUsageV1 } from '../results/types.ts';
 import { boundedErrorMessage } from '../security/errorMessage.ts';
 import {
   assertNoSecrets,
@@ -166,6 +166,12 @@ import {
   FORGE_BUILD_IDENTITY,
   FORGE_VERSION,
 } from '../version.ts';
+import {
+  type OpenRouterSearchResponse,
+  OpenRouterSearchResponseSchema,
+  type OpenRouterSearchResult,
+  summarizeOpenRouterSearch,
+} from '../webSearch/openRouterUsage.ts';
 import {
   type PreparedWebSearch,
   preflightWebSearch,
@@ -1443,6 +1449,7 @@ async function abortable<T>(
 }
 
 interface ExecutedInteraction {
+  readonly openRouterSearch?: OpenRouterSearchResult;
   readonly turns: readonly ConversationTurn[];
   readonly stopReason: RunStopReasonV1;
   readonly totalCostUsd: number | null;
@@ -1465,6 +1472,13 @@ async function executeInteraction(
 ): Promise<ExecutedInteraction> {
   let lastTurnSessionId: string | undefined;
   const usages: (AgentTokenUsage | undefined)[] = [];
+  const searchTurns: (readonly OpenRouterSearchResponse[] | undefined)[] = [];
+  const searchObservation = () => {
+    const engine = plan.agent.model_profile?.web_search?.engine;
+    return engine === undefined
+      ? {}
+      : { openRouterSearch: summarizeOpenRouterSearch(engine, searchTurns) };
+  };
   let toolResultRedactions = 0;
   const trackedSession: AgentSession = Object.freeze({
     sessionId: () => session.sessionId(),
@@ -1507,6 +1521,7 @@ async function executeInteraction(
         );
       }
       usages.push(turn.usage);
+      searchTurns.push(turn.openRouterSearch);
       if (turn.usage !== undefined) await onUsage(usages.length, turn.usage);
       lastTurnSessionId = turn.sessionId;
       completedTurn(message, turn);
@@ -1533,6 +1548,7 @@ async function executeInteraction(
       stopReason: 'task_complete',
       totalCostUsd: response.costUsd ?? null,
       usage: sumAgentTokenUsage(usages),
+      ...searchObservation(),
       sessionId: resolveSessionId(session, lastTurnSessionId, true),
       failure: null,
       toolResultRedactions,
@@ -1582,6 +1598,7 @@ async function executeInteraction(
     stopReason: conversation.stopReason,
     totalCostUsd: conversation.totalCostUsd,
     usage: sumAgentTokenUsage(usages),
+    ...searchObservation(),
     sessionId: resolveSessionId(
       session,
       lastTurnSessionId,
@@ -1651,8 +1668,24 @@ function snapshotAgentTurn(
       ...(turn.usage === undefined
         ? {}
         : { usage: Object.freeze(observeAgentTokenUsage(turn.usage)) }),
+      ...snapshotSearchResponses(turn.openRouterSearch),
     }),
     toolResultRedactions,
+  };
+}
+
+function snapshotSearchResponses(
+  value: unknown,
+): Pick<AgentTurn, 'openRouterSearch'> {
+  if (!Array.isArray(value) || value.length > 2_000) return {};
+  const parsed = OpenRouterSearchResponseSchema.array()
+    .min(1).max(2_000).safeParse(value);
+  if (!parsed.success) return {};
+  return {
+    openRouterSearch: Object.freeze(parsed.data.map((item) => Object.freeze({
+      ...item,
+      usage: Object.freeze(item.usage),
+    }))),
   };
 }
 
@@ -2705,7 +2738,7 @@ function buildResult(input: {
   runtime: SealedRuntime;
   interaction: ExecutedInteraction;
   setupArtifact: SetupArtifactV1;
-  webSearch?: NonNullable<RunResultV1['web_search']>;
+  webSearch?: Extract<RunResultV1['web_search'], { provider: 'forge/web-search' }>;
   completionCalls: readonly CompletionCallSummaryV1[];
   completionCallTotals: CompletionCallTotalsV1;
   evidence: NormalizedTrajectory;
@@ -2717,8 +2750,12 @@ function buildResult(input: {
   startedAt: Date;
   completedAt: Date;
 }): RunResultV1 {
+  const router = input.interaction.openRouterSearch;
+  const webSearch = input.webSearch === undefined
+    ? router
+    : { ...input.webSearch, ...(router === undefined ? {} : { openrouter: router }) };
   return {
-    ...(input.webSearch ? { web_search: input.webSearch } : {}),
+    ...(webSearch === undefined ? {} : { web_search: webSearch }),
     run_id: input.input.runId,
     selection: input.input.plan.selection,
     forge: {
@@ -2942,8 +2979,8 @@ function mapExecutionError(
 /** Optional accounting must never change execution or evaluation outcomes. */
 function searchResultObservation(
   search: PreparedWebSearch,
-): NonNullable<RunResultV1['web_search']> {
-  let usage: NonNullable<RunResultV1['web_search']>['usage'];
+): Extract<RunResultV1['web_search'], { provider: 'forge/web-search' }> {
+  let usage: WebSearchUsageV1;
   try {
     usage = search.service.usage();
   } catch {

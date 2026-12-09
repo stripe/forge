@@ -1,0 +1,10 @@
+: keepalive
+
+data: {"id":"gen-search-fixture","choices":[{"index":0,"delta":{"role":"assistant","content":"Found a source.","annotations":[{"type":"url_citation","url_citation":{"url":"https://example.com/source","title":"Source","start_index":0,"end_index":5}}]},"finish_reason":null}]}
+
+data: {"id":"gen-search-fixture","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: {"id":"gen-search-fixture","choices":[],"usage":{"prompt_tokens":100,"completion_tokens":10,"total_tokens":110,"server_tool_use_details":{"web_search_requests":2},"cost":0.015}}
+
+data: [DONE]
+
