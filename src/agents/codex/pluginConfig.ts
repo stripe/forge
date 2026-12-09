@@ -62,7 +62,7 @@ export async function declareCodexMcpServers(
 }
 
 type SanitizedConfiguration = {
-  readonly marketplaces: Record<string, Record<string, string>>;
+  readonly marketplaces: Record<string, Record<string, string | string[]>>;
   readonly plugins: Record<string, { enabled: boolean }>;
   readonly projects?: Record<string, { trust_level: string }>;
   readonly hooks?: { state: Record<string, Record<string, boolean | string>> };
@@ -105,16 +105,39 @@ async function readSanitizedConfiguration(
       'Codex configuration is malformed or exceeds its byte limit.',
     );
   }
-  const marketplaces: Record<string, Record<string, string>> = Object.create(
-    null,
-  ) as Record<string, Record<string, string>>;
+  const marketplaces: Record<
+    string,
+    Record<string, string | string[]>
+  > = Object.create(null) as Record<string, Record<string, string | string[]>>;
   for (const [name, value] of entries(config.marketplaces)) {
     if (!isSafeSimpleIdentifier(name) || !record(value)) invalid();
     const keys = Object.keys(value);
     if (
-      keys.some((key) => !['source_type', 'source', 'ref'].includes(key)) ||
+      keys.some(
+        (key) =>
+          ![
+            'source_type',
+            'source',
+            'ref',
+            'last_updated',
+            'last_revision',
+            'sparse_paths',
+          ].includes(key),
+      ) ||
       typeof value.source !== 'string' ||
-      !bounded(value.source)
+      !bounded(value.source) ||
+      (value.last_updated !== undefined &&
+        (typeof value.last_updated !== 'string' ||
+          !bounded(value.last_updated))) ||
+      (value.last_revision !== undefined &&
+        (typeof value.last_revision !== 'string' ||
+          !bounded(value.last_revision))) ||
+      (value.sparse_paths !== undefined &&
+        (!Array.isArray(value.sparse_paths) ||
+          value.sparse_paths.length > MAX_ENTRIES ||
+          value.sparse_paths.some(
+            (entry) => typeof entry !== 'string' || !bounded(entry),
+          )))
     )
       invalid();
     if (value.source_type === 'local') {
@@ -134,8 +157,9 @@ async function readSanitizedConfiguration(
       )
         invalid();
     } else invalid();
+    // Codex's startup marketplace upgrade persists revision and sparse paths.
     marketplaces[name] = Object.fromEntries(
-      keys.sort().map((key) => [key, value[key] as string]),
+      keys.sort().map((key) => [key, value[key] as string | string[]]),
     );
   }
   const plugins: Record<string, { enabled: boolean }> = Object.create(

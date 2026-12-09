@@ -15,6 +15,9 @@ describe('Codex run-owned plugin configuration', () => {
 [marketplaces.test]
 source_type = "git"
 source = "https://github.com/example/plugins.git"
+last_updated = "2026-12-09T21:01:29Z"
+last_revision = "${'a'.repeat(40)}"
+sparse_paths = [".claude-plugin", "plugins/fixture"]
 [plugins."fixture@test"]
 enabled = false
 [model_providers.forge]
@@ -39,6 +42,9 @@ trusted_hash = "sha256:${'a'.repeat(64)}"
         test: {
           source_type: 'git',
           source: 'https://github.com/example/plugins.git',
+          last_updated: '2026-12-09T21:01:29Z',
+          last_revision: 'a'.repeat(40),
+          sparse_paths: ['.claude-plugin', 'plugins/fixture'],
         },
       },
       plugins: { 'fixture@test': { enabled: false } },
@@ -188,6 +194,10 @@ enabled=true
       '[marketplaces.test]\nsource_type="local"\nsource="/workspace/../escape"',
       '[marketplaces.test]\nsource_type="git"\nsource="https://user:synthetic-secret@example.test/repo"',
       '[marketplaces.test]\nsource_type="npm"\nsource="synthetic-secret"',
+      '[marketplaces.test]\nsource_type="git"\nsource="https://example.test/plugins.git"\nlast_updated=42',
+      '[marketplaces.test]\nsource_type="git"\nsource="https://example.test/plugins.git"\nlast_revision=42',
+      '[marketplaces.test]\nsource_type="git"\nsource="https://example.test/plugins.git"\nsparse_paths="plugins"',
+      '[marketplaces.test]\nsource_type="git"\nsource="https://example.test/plugins.git"\nsparse_paths=[42]',
       '[marketplaces.test]\nsource_type="git"\nsource="https://example.test/repo?synthetic-secret"',
       '[projects."/workspace/../escape"]\ntrust_level="trusted"',
       '[projects."/workspace"]\ntrust_level="synthetic-secret"',
