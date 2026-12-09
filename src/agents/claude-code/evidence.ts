@@ -351,6 +351,16 @@ function recordsToAtif(
         recordIndex,
         addStep,
       );
+    } else if (record.type === 'system' && record.subtype === 'local_command') {
+      addStep({
+        source: 'system',
+        message: String(record.content),
+        extra: {
+          native_record_type: 'system',
+          system_subtype: 'local_command',
+        },
+        ...timestampField(record.timestamp, warnings, recordIndex),
+      });
     }
   }
 

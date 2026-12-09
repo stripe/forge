@@ -1341,6 +1341,12 @@ background task output or context they carry. Other modes, including unverified
 queued user prompts, and missing or mismatched text trigger `source_incomplete`
 with an `attachment/queued_command` diagnostic and line.
 
+Claude `local_command` system records, a slash command and its output, become
+ATIF system steps in native order holding their string `content`; `extra`
+identifies the native record type and the `local_command` subtype. They stay
+excluded from criterion judging. Missing or empty content triggers
+`source_incomplete`.
+
 Batching-reminder bookkeeping with the known model/text shape and no rendered
 content is omitted with a partial-detail warning that gives its record count
 and first line, regardless of repetition. Recognized `api_error` system records
