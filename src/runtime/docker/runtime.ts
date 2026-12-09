@@ -643,9 +643,11 @@ export function createDockerRuntimeAdapter(
             throw new Error('Docker runtime setup has already been finalized.');
           }
           importsOpen = false;
-          await waitForImports();
-          await filesystem.pause();
-          await controller.finalizeSetupAndWait();
+          await drainRuntimeOperations([
+            waitForImports(),
+            filesystem.pause(),
+            controller.finalizeSetupAndWait(),
+          ]);
           setupFinalized = true;
           if (stateMounts.some(({ sealAfterSetup }) => sealAfterSetup)) {
             const stopped = await hostCommands.run(
@@ -726,9 +728,11 @@ export function createDockerRuntimeAdapter(
           mutationOpen = false;
           importsOpen = false;
           sealedPromise ??= (async () => {
-            await waitForImports();
-            await filesystem.pause();
-            await controller.closeAndWait();
+            await drainRuntimeOperations([
+              waitForImports(),
+              filesystem.pause(),
+              controller.closeAndWait(),
+            ]);
             const stopped = await hostCommands.run(
               [dockerExecutable, 'stop', '--time', '10', containerName],
               {
@@ -750,6 +754,19 @@ export function createDockerRuntimeAdapter(
       });
     },
   });
+}
+
+/** Close every admission gate before waiting, and drain even when a peer fails. */
+async function drainRuntimeOperations(
+  operations: readonly Promise<void>[],
+): Promise<void> {
+  const settled = await Promise.allSettled(operations);
+  const failures = settled
+    .filter((result) => result.status === 'rejected')
+    .map((result) => result.reason as unknown);
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1)
+    throw new AggregateError(failures, 'Active runtime operations failed.');
 }
 
 function credentialEnvironmentNamesForScope(
