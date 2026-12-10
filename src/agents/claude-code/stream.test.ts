@@ -123,6 +123,75 @@ it('ignores bounded banner and primitive noise while retaining terminal text, ca
   );
 });
 
+it('preserves a completed turn across plugin diagnostics and keep_alive events', () => {
+  // 2.1.283 adds plugin_errors[].path; 2.1.333 adds keep_alive events.
+  const parsed = parseClaudeStream(
+    [
+      {
+        type: 'system',
+        subtype: 'init',
+        plugin_errors: [{ path: '/plugins/example', message: 'Load failed' }],
+      },
+      { type: 'keep_alive' },
+      {
+        type: 'assistant',
+        message: {
+          content: [
+            { type: 'tool_use', id: 'read-1', name: 'Read', input: {} },
+          ],
+        },
+      },
+      { type: 'keep_alive' },
+      {
+        type: 'user',
+        message: {
+          content: [
+            { type: 'tool_result', tool_use_id: 'read-1', content: 'Read' },
+          ],
+        },
+      },
+      {
+        type: 'result',
+        session_id: 'selected',
+        result: 'Done',
+        total_cost_usd: 0.01,
+        usage: {
+          input_tokens: 10,
+          cache_read_input_tokens: 8,
+          cache_creation_input_tokens: 2,
+          output_tokens: 4,
+        },
+      },
+      { type: 'keep_alive' },
+    ]
+      .map((event) => JSON.stringify(event))
+      .join('\n'),
+  );
+  assert.deepEqual(parsed, {
+    text: 'Done',
+    sessionId: 'selected',
+    toolCalls: [
+      { id: 'read-1', name: 'Read', input: {}, result: { content: 'Read' } },
+    ],
+    costUsd: 0.01,
+    usage: {
+      input_tokens: 20,
+      cached_input_tokens: 8,
+      cache_write_input_tokens: 2,
+      output_tokens: 4,
+      reasoning_tokens: null,
+    },
+  });
+});
+
+it('decodes escaped DEL, C1 and Unicode format characters in stream text', () => {
+  // 2.1.311 escapes these characters on the wire without changing their values.
+  const parsed = parseClaudeStream(
+    '{"type":"result","session_id":"selected","result":"a\\u007fb\\u0085c\\u200dd"}',
+  );
+  assert.equal(parsed.text, 'a\u007fb\u0085c\u200dd');
+});
+
 it('rejects absent or unsafe terminal identity with safe structured errors', () => {
   for (const sessionId of [undefined, '../secret-session', 'a'.repeat(129)]) {
     assert.throws(
