@@ -313,10 +313,12 @@ export function createOpenCodeAdapter(
               try {
                 await state.writeFile(
                   WEB_SEARCH_USAGE_PATH,
-                  Buffer.from(JSON.stringify({
-                    invocation: searchInvocation,
-                    responses: [],
-                  })),
+                  Buffer.from(
+                    JSON.stringify({
+                      invocation: searchInvocation,
+                      responses: [],
+                    }),
+                  ),
                   { mode: 0o600 },
                 );
               } catch {
@@ -393,7 +395,9 @@ export function createOpenCodeAdapter(
               },
             });
             currentSessionId = turn.sessionId;
-            let searchResponses;
+            let searchResponses:
+              | z.infer<typeof OpenRouterSearchResponseSchema>[]
+              | undefined;
             if (captureSearch) {
               try {
                 const bytes = await state.readFile(WEB_SEARCH_USAGE_PATH, {
@@ -402,13 +406,18 @@ export function createOpenCodeAdapter(
                 const observed = z
                   .object({
                     invocation: z.literal(searchInvocation),
-                    responses: z.array(OpenRouterSearchResponseSchema).min(1).max(2_000),
+                    responses: z
+                      .array(OpenRouterSearchResponseSchema)
+                      .min(1)
+                      .max(2_000),
                   })
                   .strict()
                   .parse(JSON.parse(Buffer.from(bytes).toString('utf8')));
-                if (observed.responses.some(
-                  (item, index) => item.response !== index + 1,
-                ))
+                if (
+                  observed.responses.some(
+                    (item, index) => item.response !== index + 1,
+                  )
+                )
                   throw new Error();
                 searchResponses = observed.responses;
               } catch {

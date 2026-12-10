@@ -344,12 +344,14 @@ export interface WebSearchUsageV1 {
 }
 
 interface RunResultCommon {
-  readonly web_search?: OpenRouterSearchResult | {
-    readonly provider: 'forge/web-search';
-    readonly native_search: 'disabled';
-    readonly usage: WebSearchUsageV1;
-    readonly openrouter?: OpenRouterSearchResult;
-  };
+  readonly web_search?:
+    | OpenRouterSearchResult
+    | {
+        readonly provider: 'forge/web-search';
+        readonly native_search: 'disabled';
+        readonly usage: WebSearchUsageV1;
+        readonly openrouter?: OpenRouterSearchResult;
+      };
   readonly run_id: string;
   readonly selection: RunSelection;
   readonly forge: ForgeBuildIdentity & {

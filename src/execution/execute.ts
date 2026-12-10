@@ -142,7 +142,10 @@ import {
   type SetupArtifactV1,
   type WorkspaceEvidenceV1,
 } from '../results/index.ts';
-import type { CompletionCallTotalsV1, WebSearchUsageV1 } from '../results/types.ts';
+import type {
+  CompletionCallTotalsV1,
+  WebSearchUsageV1,
+} from '../results/types.ts';
 import { boundedErrorMessage } from '../security/errorMessage.ts';
 import {
   assertNoSecrets,
@@ -1679,13 +1682,19 @@ function snapshotSearchResponses(
 ): Pick<AgentTurn, 'openRouterSearch'> {
   if (!Array.isArray(value) || value.length > 2_000) return {};
   const parsed = OpenRouterSearchResponseSchema.array()
-    .min(1).max(2_000).safeParse(value);
+    .min(1)
+    .max(2_000)
+    .safeParse(value);
   if (!parsed.success) return {};
   return {
-    openRouterSearch: Object.freeze(parsed.data.map((item) => Object.freeze({
-      ...item,
-      usage: Object.freeze(item.usage),
-    }))),
+    openRouterSearch: Object.freeze(
+      parsed.data.map((item) =>
+        Object.freeze({
+          ...item,
+          usage: Object.freeze(item.usage),
+        }),
+      ),
+    ),
   };
 }
 
@@ -2738,7 +2747,10 @@ function buildResult(input: {
   runtime: SealedRuntime;
   interaction: ExecutedInteraction;
   setupArtifact: SetupArtifactV1;
-  webSearch?: Extract<RunResultV1['web_search'], { provider: 'forge/web-search' }>;
+  webSearch?: Extract<
+    RunResultV1['web_search'],
+    { provider: 'forge/web-search' }
+  >;
   completionCalls: readonly CompletionCallSummaryV1[];
   completionCallTotals: CompletionCallTotalsV1;
   evidence: NormalizedTrajectory;
@@ -2751,9 +2763,13 @@ function buildResult(input: {
   completedAt: Date;
 }): RunResultV1 {
   const router = input.interaction.openRouterSearch;
-  const webSearch = input.webSearch === undefined
-    ? router
-    : { ...input.webSearch, ...(router === undefined ? {} : { openrouter: router }) };
+  const webSearch =
+    input.webSearch === undefined
+      ? router
+      : {
+          ...input.webSearch,
+          ...(router === undefined ? {} : { openrouter: router }),
+        };
   return {
     ...(webSearch === undefined ? {} : { web_search: webSearch }),
     run_id: input.input.runId,

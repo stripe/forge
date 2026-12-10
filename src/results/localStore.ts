@@ -500,13 +500,12 @@ function verifySetupArtifact(
   const routerSearch =
     search?.provider === 'openrouter' ? search : search?.openrouter;
   if (
-    routerSearch !== undefined && (
-      plan.agent.adapter !== 'opencode' ||
+    routerSearch !== undefined &&
+    (plan.agent.adapter !== 'opencode' ||
       routerSearch.engine !== plan.agent.model_profile?.web_search?.engine ||
       routerSearch.responses.some(
         (response) => response.turn > result.interaction.turn_count,
-      )
-    )
+      ))
   )
     throw new ArtifactStoreError(
       'OpenRouter search observation does not match plan.json.',

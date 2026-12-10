@@ -42,11 +42,11 @@ import {
 } from '../model/types.ts';
 import { MAX_ERROR_MESSAGE_CHARACTERS } from '../security/errorMessage.ts';
 import { serializeCanonicalJson } from '../serialization.ts';
-import { OpenRouterSearchResultSchema } from '../webSearch/openRouterUsage.ts';
 import {
   assertCompatibleForgeVersion,
   parseForgeBuildIdentity,
 } from '../version.ts';
+import { OpenRouterSearchResultSchema } from '../webSearch/openRouterUsage.ts';
 import type {
   ForgeArtifactParseContext,
   InteractionArtifactV1,
