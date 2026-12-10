@@ -435,6 +435,32 @@ describe('Claude native evidence', () => {
     assert.deepEqual(evidence.warnings, []);
   });
 
+  it('accepts Claude Code API-request bookkeeping records without adding steps', async () => {
+    const evidence = await conversationEvidence(
+      [
+        'api-request-route',
+        'api-request-shape',
+        'api-request-blob',
+        'api-request',
+        'tools-used',
+        'cost-state',
+      ].map((type) => ({ type, sessionId: 'session-1' })),
+    );
+
+    if (evidence.kind !== 'available') {
+      throw new Error('Expected available Claude evidence.');
+    }
+    const trajectory = parseAtifTrajectory(evidence.trajectory);
+    assert.deepEqual(
+      trajectory.steps.map(({ source, message }) => ({ source, message })),
+      [
+        { source: 'user', message: 'Do the task' },
+        { source: 'agent', message: 'Done' },
+      ],
+    );
+    assert.deepEqual(evidence.warnings, []);
+  });
+
   it('maps rendered Claude attachments to ATIF system steps', async () => {
     const rendered =
       '<system-reminder>\n# Environment\nPrimary working directory: /workspace\n</system-reminder>';
@@ -697,6 +723,14 @@ describe('Claude native evidence', () => {
           },
         }),
         JSON.stringify({
+          type: 'attachment',
+          attachment: {
+            type: 'prompt_snapshot',
+            systemPrompt: ['System prompt'],
+            contextRendering: 'announced',
+          },
+        }),
+        JSON.stringify({
           type: 'user',
           sessionId: 'session-1',
           message: { content: 'Do the task' },
@@ -724,6 +758,12 @@ describe('Claude native evidence', () => {
         message:
           'Claude prompt snapshot detail was retained only in native evidence.',
         path: 'line:3',
+      },
+      {
+        code: 'unsupported_native_event',
+        message:
+          'Claude prompt snapshot detail was retained only in native evidence.',
+        path: 'line:4',
       },
     ]);
   });
@@ -1112,6 +1152,18 @@ describe('Claude native evidence', () => {
       },
     },
     {
+      description: 'prompt snapshot with an unknown context rendering',
+      diagnosticKind: 'attachment/prompt_snapshot',
+      record: {
+        type: 'attachment',
+        attachment: {
+          type: 'prompt_snapshot',
+          systemPrompt: ['System prompt'],
+          contextRendering: 'future',
+        },
+      },
+    },
+    {
       description: 'unclassified unrendered attachment',
       diagnosticKind: 'attachment',
       record: {
@@ -1147,6 +1199,11 @@ describe('Claude native evidence', () => {
       description: 'unclassified progress event',
       diagnosticKind: 'unrecognized record',
       record: { type: 'progress' },
+    },
+    {
+      description: 'record whose type only shares an ignored prefix',
+      diagnosticKind: 'unrecognized record',
+      record: { type: 'api-request-foo', sessionId: 'session-1' },
     },
     {
       description: 'record with a null type',
@@ -1323,6 +1380,15 @@ describe('Claude native evidence', () => {
     {
       description: 'another session before an unknown type',
       records: [{ type: 'progress', sessionId: 'other-session' }],
+      reason: {
+        code: 'source_invalid',
+        message:
+          'Claude session evidence could not be normalized safely (session identity mismatch at line 1).',
+      },
+    },
+    {
+      description: 'an ignored record from another session',
+      records: [{ type: 'cost-state', sessionId: 'other-session' }],
       reason: {
         code: 'source_invalid',
         message:
