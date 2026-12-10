@@ -1329,7 +1329,8 @@ immediately following rendered `hook_additional_context` record. That following
 record supplies the system step; missing or mismatched pairs trigger fallback.
 Empty session-context bookkeeping is ignored. Prompt snapshots stay in the
 restricted native source and add a partial-detail warning until their per-call
-semantics can be normalized faithfully.
+semantics can be normalized faithfully. A snapshot's `contextRendering` key is
+accepted only when it is `announced`; any other value triggers fallback.
 
 Claude queued-command attachments support `commandMode: task-notification`
 with the known attachment shape and exactly one rendered text part. The part

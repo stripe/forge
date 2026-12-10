@@ -942,9 +942,11 @@ function isPromptSnapshot(value: Readonly<Record<string, unknown>>): boolean {
   const systemPrompt = value.systemPrompt;
   const cliPrefix = value.cliPrefix;
   const tools = value.tools;
+  const { contextRendering, ...snapshot } = value;
   return (
-    (hasExactKeys(value, ['type', 'systemPrompt']) ||
-      hasExactKeys(value, ['type', 'systemPrompt', 'cliPrefix', 'tools'])) &&
+    (contextRendering === undefined || contextRendering === 'announced') &&
+    (hasExactKeys(snapshot, ['type', 'systemPrompt']) ||
+      hasExactKeys(snapshot, ['type', 'systemPrompt', 'cliPrefix', 'tools'])) &&
     Array.isArray(systemPrompt) &&
     systemPrompt.every((part) => typeof part === 'string') &&
     (cliPrefix === undefined ||
