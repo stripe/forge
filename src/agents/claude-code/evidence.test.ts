@@ -435,6 +435,32 @@ describe('Claude native evidence', () => {
     assert.deepEqual(evidence.warnings, []);
   });
 
+  it('accepts Claude Code API-request bookkeeping records without adding steps', async () => {
+    const evidence = await conversationEvidence(
+      [
+        'api-request-route',
+        'api-request-shape',
+        'api-request-blob',
+        'api-request',
+        'tools-used',
+        'cost-state',
+      ].map((type) => ({ type, sessionId: 'session-1' })),
+    );
+
+    if (evidence.kind !== 'available') {
+      throw new Error('Expected available Claude evidence.');
+    }
+    const trajectory = parseAtifTrajectory(evidence.trajectory);
+    assert.deepEqual(
+      trajectory.steps.map(({ source, message }) => ({ source, message })),
+      [
+        { source: 'user', message: 'Do the task' },
+        { source: 'agent', message: 'Done' },
+      ],
+    );
+    assert.deepEqual(evidence.warnings, []);
+  });
+
   it('maps rendered Claude attachments to ATIF system steps', async () => {
     const rendered =
       '<system-reminder>\n# Environment\nPrimary working directory: /workspace\n</system-reminder>';
@@ -490,6 +516,57 @@ describe('Claude native evidence', () => {
       assert.equal(actual.timestamp, '2026-09-17T16:02:51.921Z');
       assert.equal(actual.extra!.native_record_type, 'attachment');
       assert.equal(actual.extra!.attachment_type, 'environment');
+    }
+    assert.deepEqual(evidence.warnings, []);
+  });
+
+  it('maps Claude local commands to ATIF system steps in order', async () => {
+    const invocation =
+      '<command-name>/mcp</command-name>\n            <command-message>mcp</command-message>\n            <command-args></command-args>';
+    const output =
+      '<local-command-stdout>MCP dialog dismissed</local-command-stdout>';
+
+    const evidence = await conversationEvidence([
+      {
+        type: 'system',
+        subtype: 'local_command',
+        content: invocation,
+        timestamp: '2026-11-27T17:17:46.995Z',
+        sessionId: 'session-1',
+      },
+      {
+        type: 'system',
+        subtype: 'local_command',
+        content: output,
+        timestamp: '2026-11-27T17:17:46.995Z',
+        sessionId: 'session-1',
+        commandRun: { command: 'mcp', args: '' },
+      },
+    ]);
+
+    if (evidence.kind !== 'available') {
+      throw new Error('Expected available Claude evidence.');
+    }
+    const trajectory = parseAtifTrajectory(evidence.trajectory);
+    assert.deepEqual(
+      trajectory.steps.map(({ step_id, source, message }) => ({
+        step_id,
+        source,
+        message,
+      })),
+      [
+        { step_id: 1, source: 'user', message: 'Do the task' },
+        { step_id: 2, source: 'system', message: invocation },
+        { step_id: 3, source: 'system', message: output },
+        { step_id: 4, source: 'agent', message: 'Done' },
+      ],
+    );
+    for (const step of trajectory.steps.slice(1, 3)) {
+      assert.equal(step.timestamp, '2026-11-27T17:17:46.995Z');
+      assert.deepEqual(step.extra, {
+        native_record_type: 'system',
+        system_subtype: 'local_command',
+      });
     }
     assert.deepEqual(evidence.warnings, []);
   });
@@ -646,6 +723,14 @@ describe('Claude native evidence', () => {
           },
         }),
         JSON.stringify({
+          type: 'attachment',
+          attachment: {
+            type: 'prompt_snapshot',
+            systemPrompt: ['System prompt'],
+            contextRendering: 'announced',
+          },
+        }),
+        JSON.stringify({
           type: 'user',
           sessionId: 'session-1',
           message: { content: 'Do the task' },
@@ -673,6 +758,12 @@ describe('Claude native evidence', () => {
         message:
           'Claude prompt snapshot detail was retained only in native evidence.',
         path: 'line:3',
+      },
+      {
+        code: 'unsupported_native_event',
+        message:
+          'Claude prompt snapshot detail was retained only in native evidence.',
+        path: 'line:4',
       },
     ]);
   });
@@ -1061,6 +1152,18 @@ describe('Claude native evidence', () => {
       },
     },
     {
+      description: 'prompt snapshot with an unknown context rendering',
+      diagnosticKind: 'attachment/prompt_snapshot',
+      record: {
+        type: 'attachment',
+        attachment: {
+          type: 'prompt_snapshot',
+          systemPrompt: ['System prompt'],
+          contextRendering: 'future',
+        },
+      },
+    },
+    {
       description: 'unclassified unrendered attachment',
       diagnosticKind: 'attachment',
       record: {
@@ -1078,14 +1181,29 @@ describe('Claude native evidence', () => {
       },
     },
     {
-      description: 'conversation-bearing system event',
+      description: 'local command without content',
       diagnosticKind: 'system',
       record: { type: 'system', subtype: 'local_command' },
+    },
+    {
+      description: 'local command with empty content',
+      diagnosticKind: 'system',
+      record: { type: 'system', subtype: 'local_command', content: '' },
+    },
+    {
+      description: 'unclassified system event',
+      diagnosticKind: 'system',
+      record: { type: 'system', subtype: 'future_event', content: 'text' },
     },
     {
       description: 'unclassified progress event',
       diagnosticKind: 'unrecognized record',
       record: { type: 'progress' },
+    },
+    {
+      description: 'record whose type only shares an ignored prefix',
+      diagnosticKind: 'unrecognized record',
+      record: { type: 'api-request-foo', sessionId: 'session-1' },
     },
     {
       description: 'record with a null type',
@@ -1262,6 +1380,15 @@ describe('Claude native evidence', () => {
     {
       description: 'another session before an unknown type',
       records: [{ type: 'progress', sessionId: 'other-session' }],
+      reason: {
+        code: 'source_invalid',
+        message:
+          'Claude session evidence could not be normalized safely (session identity mismatch at line 1).',
+      },
+    },
+    {
+      description: 'an ignored record from another session',
+      records: [{ type: 'cost-state', sessionId: 'other-session' }],
       reason: {
         code: 'source_invalid',
         message:

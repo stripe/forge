@@ -24,6 +24,7 @@ import {
 } from '../../dist/runtime/docker/index.js';
 
 import { assertNoCleanupWarnings, assertRuntimeCleanup } from './cleanup.mjs';
+import { runFilesystemIsolation } from './filesystem.mjs';
 
 const PLUGIN = 'stripe@claude-plugins-official';
 const MARKETPLACE = 'anthropics/claude-plugins-official';
@@ -44,6 +45,16 @@ const command = (argv, options = {}) => ({
 });
 
 const cases = [
+  {
+    id: 'write-after-command',
+    setup: [
+      command(['node', '-e', 'require("node:fs").mkdirSync("nested")']),
+      write('nested/after-command.txt', {
+        content: 'written after container mutation\n',
+      }),
+    ],
+    files: { 'nested/after-command.txt': 'written after container mutation\n' },
+  },
   {
     id: 'write-inline',
     setup: [write('nested/inline.txt', { content: 'hello, Forge — 世界\n' })],
@@ -225,8 +236,23 @@ export async function runSetupIntegrationSuite({
                   : await verifyNativePlugin(context.runtime, signal),
               );
             }
-            // Read via a real container command, proving host-written and
-            // command-produced bytes are visible after setup finalization.
+            for (const [file, body] of Object.entries(spec.files)) {
+              assert.equal(
+                (await context.runtime.workspace.inspect(file)).kind,
+                'file',
+              );
+              assert.equal(
+                Buffer.from(
+                  await context.runtime.workspace.readFile(file),
+                ).toString(),
+                body,
+              );
+            }
+            await context.runtime.workspace.listFiles({
+              maxEntries: 100_000,
+              excludeDirectoryNames: ['node_modules', '.git'],
+            });
+            // Command and helper writes remain visible after setup finalization.
             const result = await context.runtime.commands.agent.run(
               [
                 'node',
@@ -404,7 +430,19 @@ export async function runSetupIntegrationSuite({
         await assertRuntimeCleanup({ dockerExecutable, runtimeRoot, runId });
       }
     }
-    return { verified: true, model_calls: 0, platform, cases: reports };
+    const filesystem = await runFilesystemIsolation({
+      dockerExecutable,
+      platform,
+      signal,
+      progress,
+    });
+    return {
+      verified: true,
+      model_calls: 0,
+      platform,
+      cases: reports,
+      filesystem,
+    };
   } finally {
     await fs.rm(fixtureRoot, { recursive: true, force: true });
   }

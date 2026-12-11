@@ -351,6 +351,16 @@ function recordsToAtif(
         recordIndex,
         addStep,
       );
+    } else if (record.type === 'system' && record.subtype === 'local_command') {
+      addStep({
+        source: 'system',
+        message: String(record.content),
+        extra: {
+          native_record_type: 'system',
+          system_subtype: 'local_command',
+        },
+        ...timestampField(record.timestamp, warnings, recordIndex),
+      });
     }
   }
 
@@ -932,9 +942,11 @@ function isPromptSnapshot(value: Readonly<Record<string, unknown>>): boolean {
   const systemPrompt = value.systemPrompt;
   const cliPrefix = value.cliPrefix;
   const tools = value.tools;
+  const { contextRendering, ...snapshot } = value;
   return (
-    (hasExactKeys(value, ['type', 'systemPrompt']) ||
-      hasExactKeys(value, ['type', 'systemPrompt', 'cliPrefix', 'tools'])) &&
+    (contextRendering === undefined || contextRendering === 'announced') &&
+    (hasExactKeys(snapshot, ['type', 'systemPrompt']) ||
+      hasExactKeys(snapshot, ['type', 'systemPrompt', 'cliPrefix', 'tools'])) &&
     Array.isArray(systemPrompt) &&
     systemPrompt.every((part) => typeof part === 'string') &&
     (cliPrefix === undefined ||

@@ -15,6 +15,7 @@ import type {
   HostCommandOptions,
   HostCommandRunner,
 } from '../processCommandRunner.ts';
+import { createOwnedWorkspace } from '../workspace.ts';
 import {
   FORGE_CLAUDE_CODE_VERSION,
   FORGE_CODEX_VERSION,
@@ -57,6 +58,7 @@ function fakeDocker(
   } = {},
 ): { runner: HostCommandRunner; calls: RecordedCall[] } {
   const calls: RecordedCall[] = [];
+  const mounts = new Map<string, string>();
   return {
     calls,
     runner: {
@@ -104,7 +106,75 @@ function fakeDocker(
           assert.match(dockerfile, /USER forge:forge/);
         }
         calls.push(call);
+        if (argv[1] === 'run') {
+          for (const argument of argv) {
+            const match = /^type=bind,source=([^,]+),target=([^,]+)/.exec(
+              argument,
+            );
+            if (match) mounts.set(match[2]!, match[1]!);
+          }
+        }
         await fixtureOptions.beforeResult?.(argv, options);
+        if (argv.includes('forge-workspace-helper')) {
+          const input = Buffer.from(options.stdin!);
+          const newline = input.indexOf(10);
+          const request = JSON.parse(input.subarray(0, newline).toString());
+          let value: unknown;
+          try {
+            if (request.operation === 'probe') value = request.nonce;
+            else {
+              const workspace = await createOwnedWorkspace(
+                mounts.get(request.root)!,
+              );
+              switch (request.operation) {
+                case 'write':
+                  await workspace.writeFile(
+                    request.path,
+                    input.subarray(newline + 1),
+                    { mode: request.mode },
+                  );
+                  value = null;
+                  break;
+                case 'read':
+                  value = Buffer.from(
+                    await workspace.readFile(request.path, {
+                      maxBytes: request.limit,
+                    }),
+                  ).toString('base64');
+                  break;
+                case 'inspect':
+                  value = await workspace.inspect(request.path);
+                  break;
+                case 'list':
+                  value = await workspace.listFiles({
+                    under: request.path,
+                    maxEntries: request.limit,
+                    excludeDirectoryNames: request.exclude,
+                  });
+                  break;
+              }
+            }
+            return {
+              stdout: JSON.stringify({ ok: true, value }),
+              stderr: '',
+              exitCode: 0,
+              durationMs: 1,
+            };
+          } catch (error) {
+            if (error instanceof WorkspaceEntryLimitError)
+              return {
+                stdout: JSON.stringify({
+                  ok: false,
+                  code: 'entry_limit',
+                  entries: error.entries,
+                }),
+                stderr: '',
+                exitCode: 0,
+                durationMs: 1,
+              };
+            throw error;
+          }
+        }
         const namedMissingExecutable =
           argv.includes('forge-executable-check') &&
           argv.at(-1) === fixtureOptions.missingExecutable;
@@ -651,7 +721,11 @@ describe('Forge Docker runtime', () => {
       () => prepared.commands.setup(['AGENT_SECRET']),
       /not available in setup scope/,
     );
-    const execs = docker.calls.filter((call) => call.argv[1] === 'exec');
+    const execs = docker.calls.filter(
+      (call) =>
+        call.argv[1] === 'exec' &&
+        !call.argv.includes('forge-workspace-helper'),
+    );
     assert.equal(execs.length, 4);
     const executableCheck = execs.find((call) =>
       call.argv.includes('forge-executable-check'),
@@ -1231,51 +1305,166 @@ describe('Forge Docker runtime', () => {
     await prepared.dispose();
   });
 
-  it('propagates an import that fails while setup is finalizing', async () => {
-    const temporaryRoot = await fs.mkdtemp(
-      path.join(os.tmpdir(), 'forge-import-test-'),
-    );
-    roots.push(temporaryRoot);
-    const source = path.join(temporaryRoot, 'source');
-    await fs.writeFile(source, 'safe');
-    const adapter = createDockerRuntimeAdapter({
-      hostCommands: fakeDocker().runner,
-      temporaryRoot,
-    });
-    const prepared = await adapter.prepare(
-      preparation({
-        requirements: {
-          executables: [],
-          stateDirectories: [
-            {
-              id: 'sealed',
-              containerPath: '/opt/tool/bin',
-              sealAfterSetup: true,
-            },
-          ],
+  for (const transition of ['finalizeSetup', 'quiesce'] as const) {
+    for (const cancel of [false, true]) {
+      it(`${transition} closes admission and drains commands alongside ${cancel ? 'canceled' : 'pending'} filesystem operations`, async () => {
+        const temporaryRoot = await fs.mkdtemp(
+          path.join(os.tmpdir(), 'forge-barrier-test-'),
+        );
+        roots.push(temporaryRoot);
+        const listStarted = createGate();
+        const listReleased = createGate();
+        const commandStarted = createGate();
+        const commandReleased = createGate();
+        const abort = new AbortController();
+        const cancellation = new Error('Listing canceled.');
+        const commandFailure = new Error('Command failed while draining.');
+        const docker = fakeDocker({
+          async beforeResult(argv, options) {
+            if (argv.includes('forge-workspace-helper')) {
+              const request = JSON.parse(
+                Buffer.from(options.stdin!).toString().split('\n')[0]!,
+              );
+              if (request.operation === 'list') {
+                listStarted.resolve();
+                await listReleased.promise;
+                options.signal?.throwIfAborted();
+              }
+            }
+            if (argv.includes('slow-command')) {
+              commandStarted.resolve();
+              await commandReleased.promise;
+              if (cancel) throw commandFailure;
+            }
+          },
+        });
+        const prepared = await createDockerRuntimeAdapter({
+          hostCommands: docker.runner,
+          temporaryRoot,
+        }).prepare(preparation());
+        const commands = prepared.commands.setup([]);
+        const listing = prepared.workspace.listFiles({ signal: abort.signal });
+        const command = commands.run(['slow-command']);
+        // Attach handlers before releasing either operation.
+        const work = Promise.allSettled([listing, command]);
+        await waitFor(
+          Promise.all([listStarted.promise, commandStarted.promise]),
+        );
+        let settled = false;
+        const finishing = prepared[transition]().then(
+          () => {
+            settled = true;
+            return undefined;
+          },
+          (error: unknown) => {
+            settled = true;
+            return error;
+          },
+        );
+        try {
+          await assert.rejects(
+            commands.run(['late-setup']),
+            /finalized|quiesced/,
+          );
+          await assert.rejects(prepared.workspace.readFile('late'), /closed/);
+          if (transition === 'quiesce') {
+            await assert.rejects(
+              prepared.commands.agent.run(['late-agent']),
+              /quiesced/,
+            );
+          }
+          if (cancel) abort.abort(cancellation);
+          listReleased.resolve();
+          await Promise.allSettled([listing]);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          assert.equal(settled, false, 'must also wait for the active command');
+          commandReleased.resolve();
+          const outcomes = await work;
+          const error = await finishing;
+          if (cancel) {
+            assert.equal(outcomes[0]!.status, 'rejected');
+            assert.equal(outcomes[1]!.status, 'rejected');
+            assert.ok(error instanceof AggregateError);
+            assert.equal(error.errors.length, 2);
+            assert.ok(error.errors[0] instanceof AggregateError);
+            assert.deepEqual(error.errors[0].errors, [cancellation]);
+            assert.ok(error.errors[1] instanceof AggregateError);
+            assert.deepEqual(error.errors[1].errors, [commandFailure]);
+            assert.equal(
+              docker.calls.some((call) => call.argv[1] === 'stop'),
+              false,
+            );
+          } else {
+            assert.equal(error, undefined);
+            assert.ok(
+              outcomes.every((result) => result.status === 'fulfilled'),
+            );
+          }
+        } finally {
+          listReleased.resolve();
+          commandReleased.resolve();
+          await work;
+          await finishing;
+          await prepared.dispose();
+        }
+      });
+    }
+  }
+
+  for (const transition of ['finalizeSetup', 'quiesce'] as const) {
+    it(`closes filesystem and command access when an import fails during ${transition}`, async () => {
+      const temporaryRoot = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'forge-import-test-'),
+      );
+      roots.push(temporaryRoot);
+      const source = path.join(temporaryRoot, 'source');
+      await fs.writeFile(source, 'safe');
+      const adapter = createDockerRuntimeAdapter({
+        hostCommands: fakeDocker().runner,
+        temporaryRoot,
+      });
+      const prepared = await adapter.prepare(
+        preparation({
+          requirements: {
+            executables: [],
+            stateDirectories: [
+              {
+                id: 'sealed',
+                containerPath: '/opt/tool/bin',
+                sealAfterSetup: true,
+              },
+            ],
+          },
+        }),
+      );
+      const abort = new AbortController();
+      const importing = prepared.importHostFile!(
+        {
+          sourcePath: source,
+          stateDirectoryId: 'sealed',
+          relativePath: 'tool',
+          maxBytes: 4,
+          sha256: `sha256:${createHash('sha256').update('safe').digest('hex')}`,
         },
-      }),
-    );
-    const abort = new AbortController();
-    const importing = prepared.importHostFile!(
-      {
-        sourcePath: source,
-        stateDirectoryId: 'sealed',
-        relativePath: 'tool',
-        maxBytes: 4,
-        sha256: `sha256:${createHash('sha256').update('safe').digest('hex')}`,
-      },
-      abort.signal,
-    );
-    abort.abort();
-    const importFailure = assert.rejects(importing, /aborted/i);
-    await assert.rejects(
-      prepared.finalizeSetup(),
-      /Active host file imports failed/,
-    );
-    await importFailure;
-    await prepared.dispose();
-  });
+        abort.signal,
+      );
+      abort.abort();
+      const importFailure = assert.rejects(importing, /aborted/i);
+      const finalizing = prepared[transition]();
+      const failure = assert.rejects(
+        finalizing,
+        /Active host file imports failed/,
+      );
+      await assert.rejects(
+        prepared.commands.setup([]).run(['late-setup']),
+        /finalized|quiesced/,
+      );
+      await assert.rejects(prepared.workspace.readFile('late'), /closed/);
+      await failure;
+      await importFailure;
+      await prepared.dispose();
+    });
+  }
 
   it('closes and drains setup commands before validating executables', async () => {
     const temporaryRoot = await fs.mkdtemp(

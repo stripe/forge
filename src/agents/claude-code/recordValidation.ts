@@ -14,6 +14,11 @@ const SAFE_ATTACHMENT_TYPE = /^[a-z][a-z0-9_-]{0,127}$/;
 const IGNORED_RECORD_TYPES = [
   'agent-name',
   'ai-title',
+  'api-request',
+  'api-request-blob',
+  'api-request-route',
+  'api-request-shape',
+  'cost-state',
   'custom-title',
   'file-history-snapshot',
   'last-prompt',
@@ -22,11 +27,13 @@ const IGNORED_RECORD_TYPES = [
   'pr-link',
   'queue-operation',
   'summary',
+  'tools-used',
 ];
 const SYSTEM_SUBTYPE_RULES: ReadonlyMap<string, RecordRule> = new Map([
   ['stop_hook_summary', acceptIgnoredRecord],
   ['turn_duration', acceptIgnoredRecord],
   ['api_error', validateRetriedApiError],
+  ['local_command', validateLocalCommand],
 ]);
 const RECORD_TYPE_RULES: ReadonlyMap<string, RecordRule> = new Map([
   ['user', acceptConvertedRecord],
@@ -166,4 +173,16 @@ function validateRetriedApiError(
 ): void {
   if (record.source === 'request_retry') return;
   throw incompleteRecord(record, recordIndex, UNSUPPORTED_RECORD_MESSAGE);
+}
+
+function validateLocalCommand(
+  record: SessionRecord,
+  recordIndex: number,
+): void {
+  if (typeof record.content === 'string' && record.content !== '') return;
+  throw incompleteRecord(
+    record,
+    recordIndex,
+    'A Claude local command had no text content.',
+  );
 }
