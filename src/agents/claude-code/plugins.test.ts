@@ -35,7 +35,83 @@ const distribution: PluginSelectionV1 = {
   marketplace: 'anthropics/claude-plugins-official',
 };
 
+// Native `plugin list --json` rows from Claude Code 2.1.337. These bundled
+// plugins are absent from installed_plugins.json and have no cache directory.
+const bundledPluginRows = [
+  'cc-plugin-agents-md@builtin',
+  'cc-plugin-plugin-authoring@builtin',
+  'cc-plugin-privacy@builtin',
+  'cc-plugin-telemetry@builtin',
+  'cc-plugin-verbs@builtin',
+].map((id) => ({ id, version: 'unknown', scope: 'user', enabled: true }));
+
 describe('Claude plugin installer', () => {
+  it('verifies installed plugins when Claude 2.1.337 also lists its bundled plugins', async () => {
+    const state = createMemoryWorkspace();
+    const harness = nativeCommandHarness(state, {
+      additionalListRows: bundledPluginRows,
+    });
+    const receipt = await installerPreflight().install(
+      installContext(state, harness.commands),
+    );
+    assert.equal(receipt.native_plugin_id, distribution.plugin);
+    assert.equal(receipt.source.commit, PLUGIN_COMMIT);
+    assert.equal(receipt.installed_tree.file_count, 1);
+    assert.deepEqual(Object.keys(readInstalledState(state)), [
+      distribution.plugin,
+    ]);
+  });
+
+  it('rejects unexpected or malformed rows alongside the bundled plugins', async () => {
+    for (const row of [
+      { ...bundledPluginRows[0], id: 'unexpected@builtin' },
+      { ...bundledPluginRows[0], id: 'cc-plugin-agents-md@unexpected' },
+      { ...bundledPluginRows[0], installPath: '/outside/plugin' },
+      { ...bundledPluginRows[0], version: '1.0.0' },
+      { ...bundledPluginRows[0], enabled: false },
+      { ...bundledPluginRows[0], errors: ['load failed'] },
+      { ...bundledPluginRows[0], errorDetails: ['load failed'] },
+    ]) {
+      const state = createMemoryWorkspace();
+      const harness = nativeCommandHarness(state, { additionalListRows: [row] });
+      await assert.rejects(
+        installerPreflight().install(installContext(state, harness.commands)),
+        /invalid installed plugin|installed plugin load error|unexpected plugin dependency/,
+      );
+    }
+  });
+
+  it('still rejects undeclared installed records when bundled plugins are listed', async () => {
+    const state = createMemoryWorkspace();
+    const harness = nativeCommandHarness(state, {
+      additionalListRows: bundledPluginRows,
+    });
+    const commands: CommandRunner = {
+      async run(argv, options) {
+        const output = await harness.commands.run(argv, options);
+        if (argv.includes('list')) {
+          const plugins = readInstalledState(state);
+          plugins['cc-plugin-agents-md@builtin'] = [
+            {
+              scope: 'user',
+              version: 'unknown',
+              installPath: `${CLAUDE_PLUGIN_STATE_PATH}/cache/builtin/cc-plugin-agents-md/unknown`,
+            },
+          ];
+          await state.mutable.writeFile(
+            'installed_plugins.json',
+            Buffer.from(JSON.stringify({ version: 2, plugins })),
+          );
+        }
+        return output;
+      },
+    };
+    await assert.rejects(
+      installerPreflight().install(installContext(state, commands)),
+      /installed plugin state contains an unexpected plugin/,
+    );
+  });
+
   it('keeps the bundle fingerprint stable across relay connections while configuring each run', async () => {
     let previousTree: unknown;
     for (const connection of [
@@ -673,6 +749,7 @@ function nativeCommandHarness(
     readonly requireSafeDirectory?: boolean;
     readonly pluginStatePath?: string;
     readonly listedInstallPath?: string;
+    readonly additionalListRows?: readonly unknown[];
   } = {},
 ): { readonly commands: CommandRunner; readonly calls: readonly string[][] } {
   const calls: string[][] = [];
@@ -817,7 +894,9 @@ function nativeCommandHarness(
               : { installPath: options.listedInstallPath }),
           }),
         );
-        return result(JSON.stringify(rows));
+        return result(
+          JSON.stringify([...rows, ...(options.additionalListRows ?? [])]),
+        );
       }
       assert.fail('Unexpected native command.');
     },

@@ -33,6 +33,13 @@ const MAX_JSON_NODES = 100_000;
 const MAX_JSON_DEPTH = 64;
 const INSTALL_TIMEOUT_MS = 5 * 60_000;
 const FULL_GIT_COMMIT = /^[a-f0-9]{40}$/;
+const BUNDLED_PLUGIN_IDS = new Set([
+  'cc-plugin-agents-md@builtin',
+  'cc-plugin-plugin-authoring@builtin',
+  'cc-plugin-privacy@builtin',
+  'cc-plugin-telemetry@builtin',
+  'cc-plugin-verbs@builtin',
+]);
 
 interface ClaudePluginInstallerOptions {
   readonly adapterId: string;
@@ -460,6 +467,22 @@ function inspectPluginList(
   }
   const actualIds = new Set<string>();
   for (const row of value) {
+    // Claude 2.1.337 also lists these bundled plugins, which have no cache
+    // path or installed record. Keep them outside the treatment inventory;
+    // assertInstalledPluginRecord still checks the complete persisted inventory.
+    if (
+      isPlainRecord(row) &&
+      typeof row.id === 'string' &&
+      BUNDLED_PLUGIN_IDS.has(row.id) &&
+      row.version === 'unknown' &&
+      row.scope === 'user' &&
+      row.enabled === true &&
+      !Object.hasOwn(row, 'installPath') &&
+      !Object.hasOwn(row, 'errors') &&
+      !Object.hasOwn(row, 'errorDetails')
+    ) {
+      continue;
+    }
     if (
       !isPlainRecord(row) ||
       typeof row.id !== 'string' ||

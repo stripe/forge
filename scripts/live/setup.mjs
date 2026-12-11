@@ -234,10 +234,9 @@ export async function runSetupIntegrationSuite({
                 '-e',
                 `
               const fs = require('node:fs');
-              const [caseId, ...files] = process.argv.slice(1);
-              const expectedKey = caseId === 'plugin' ? 'forge-setup-synthetic-stripe-key' : undefined;
-              if (process.env.STRIPE_API_KEY !== expectedKey) {
-                throw new Error('Stripe key has incorrect agent scope.');
+              const files = process.argv.slice(1);
+              if (Object.hasOwn(process.env, 'STRIPE_API_KEY')) {
+                throw new Error('Agent received a host-only Stripe credential.');
               }
               const entries = files.map((file) =>
                 [file, fs.readFileSync(file).toString('base64')]);
@@ -246,7 +245,6 @@ export async function runSetupIntegrationSuite({
               }
               process.stdout.write(JSON.stringify(entries));
             `,
-                spec.id,
                 ...Object.keys(spec.files),
               ],
               { signal, timeoutMs: 30_000, maxOutputBytes: 64 * 1024 },
@@ -417,7 +415,9 @@ async function verifyNativePlugin(runtime, signal) {
     { signal, timeoutMs: 60_000, maxOutputBytes: 1024 * 1024 },
   );
   assert.equal(listed.exitCode, 0);
-  const plugins = JSON.parse(listed.stdout);
+  // The CLI also lists its runtime-bundled plugins. The installer has already
+  // checked the complete list; this probe selects the treatment's native row.
+  const plugins = JSON.parse(listed.stdout).filter(({ id }) => id === PLUGIN);
   assert.equal(plugins.length, 1);
   const installed = plugins[0];
   assert.equal(installed.id, PLUGIN);
@@ -439,6 +439,10 @@ async function verifyNativePlugin(runtime, signal) {
     const [root, home, id] = process.argv.slice(1);
     const manifest = JSON.parse(fs.readFileSync(path.join(root, '.claude-plugin', 'plugin.json'), 'utf8'));
     assert.equal(manifest.name, 'stripe');
+    const installed = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'plugins', 'installed_plugins.json'), 'utf8'));
+    assert.deepEqual(Object.keys(installed.plugins), [id]);
+    assert.equal(installed.plugins[id].length, 1);
+    assert.equal(installed.plugins[id][0].installPath, root);
     const settings = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8'));
     assert.equal(settings.enabledPlugins[id], true);
     fs.writeFileSync('plugin-verified.txt', 'native plugin verified\\n');
