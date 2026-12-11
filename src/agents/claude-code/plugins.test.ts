@@ -73,7 +73,9 @@ describe('Claude plugin installer', () => {
       { ...bundledPluginRows[0], errorDetails: ['load failed'] },
     ]) {
       const state = createMemoryWorkspace();
-      const harness = nativeCommandHarness(state, { additionalListRows: [row] });
+      const harness = nativeCommandHarness(state, {
+        additionalListRows: [row],
+      });
       await assert.rejects(
         installerPreflight().install(installContext(state, harness.commands)),
         /invalid installed plugin|installed plugin load error|unexpected plugin dependency/,
