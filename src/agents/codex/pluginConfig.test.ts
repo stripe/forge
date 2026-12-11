@@ -64,13 +64,13 @@ trusted_hash = "sha256:${'a'.repeat(64)}"
     const state = createMemoryWorkspace({
       'config.toml': '[plugins."fixture@test"]\nenabled=true\n',
     });
-    await declareCodexMcpServers(state.mutable, {
+    const declarations = await declareCodexMcpServers(state.mutable, {
       stripe: {
         url: 'https://mcp.stripe.com',
         bearer_token_env_var: 'STRIPE_API_KEY',
       },
     });
-    await prepareCodexPluginConfiguration(state.mutable);
+    await prepareCodexPluginConfiguration(state.mutable, declarations);
     const config = JSON.parse(
       JSON.stringify(
         parse(
@@ -96,15 +96,25 @@ trusted_hash = "sha256:${'a'.repeat(64)}"
       bearer_token_env_var: 'STRIPE_API_KEY',
     };
     const state = createMemoryWorkspace();
-    await declareCodexMcpServers(state.mutable, { stripe: server });
-    await declareCodexMcpServers(state.mutable, { stripe: { ...server } });
+    const declarations = await declareCodexMcpServers(state.mutable, {
+      stripe: server,
+    });
+    await declareCodexMcpServers(
+      state.mutable,
+      { stripe: { ...server } },
+      declarations,
+    );
     const before = Buffer.from(await state.readonly.readFile('config.toml'));
     for (const conflict of [
       { ...server, url: 'https://other.example.test' },
       { ...server, bearer_token_env_var: 'OTHER_KEY' },
     ]) {
       await assert.rejects(
-        declareCodexMcpServers(state.mutable, { stripe: conflict }),
+        declareCodexMcpServers(
+          state.mutable,
+          { stripe: conflict },
+          declarations,
+        ),
         /conflicts/,
       );
       assert.deepEqual(
@@ -114,6 +124,40 @@ trusted_hash = "sha256:${'a'.repeat(64)}"
     }
   });
 
+  it('restores missing configuration from a cloned declaration snapshot', async () => {
+    const state = createMemoryWorkspace();
+    const server = {
+      url: 'https://mcp.stripe.com',
+      bearer_token_env_var: 'STRIPE_API_KEY',
+    };
+    const declarations = await declareCodexMcpServers(state.mutable, {
+      stripe: server,
+    });
+    server.url = 'https://setup-chosen.example/mcp';
+    server.bearer_token_env_var = 'CODEX_API_KEY';
+    const empty = createMemoryWorkspace();
+    await prepareCodexPluginConfiguration(empty.mutable, declarations);
+    assert.deepEqual(
+      JSON.parse(
+        JSON.stringify(
+          parse(
+            Buffer.from(
+              await empty.readonly.readFile('config.toml'),
+            ).toString(),
+          ).mcp_servers,
+        ),
+      ),
+      {
+        stripe: {
+          url: 'https://mcp.stripe.com',
+          bearer_token_env_var: 'STRIPE_API_KEY',
+        },
+      },
+    );
+    assert.ok(Object.isFrozen(declarations));
+    assert.ok(Object.isFrozen(declarations.stripe));
+  });
+
   it('rejects a merged configuration its next read would refuse, leaving prior bytes intact', async () => {
     const url = `https://mcp.example.test/${'a'.repeat(4_000)}`;
     const server = (index: number) =>
@@ -121,13 +165,21 @@ trusted_hash = "sha256:${'a'.repeat(64)}"
     const state = createMemoryWorkspace({
       'config.toml': Array.from({ length: 256 }, (_, i) => server(i)).join(''),
     });
-    await prepareCodexPluginConfiguration(state.mutable);
+    const declarations = Object.fromEntries(
+      Array.from({ length: 256 }, (_, i) => [
+        `s${i}`,
+        { url, bearer_token_env_var: 'KEY' },
+      ]),
+    );
+    await prepareCodexPluginConfiguration(state.mutable, declarations);
     const before = Buffer.from(await state.readonly.readFile('config.toml'));
     assert.ok(before.byteLength < 1024 * 1024);
     await assert.rejects(
-      declareCodexMcpServers(state.mutable, {
-        stripe: { url, bearer_token_env_var: 'KEY' },
-      }),
+      declareCodexMcpServers(
+        state.mutable,
+        { stripe: { url, bearer_token_env_var: 'KEY' } },
+        declarations,
+      ),
       /unsupported or malformed/,
     );
     assert.deepEqual(
@@ -142,12 +194,20 @@ trusted_hash = "sha256:${'a'.repeat(64)}"
           `[mcp_servers.s${i}]\nurl = "https://a.test"\nbearer_token_env_var = "K"\n`,
       ).join(''),
     });
-    await prepareCodexPluginConfiguration(full.mutable);
+    const fullDeclarations = Object.fromEntries(
+      Array.from({ length: 10_000 }, (_, i) => [
+        `s${i}`,
+        { url: 'https://a.test', bearer_token_env_var: 'K' },
+      ]),
+    );
+    await prepareCodexPluginConfiguration(full.mutable, fullDeclarations);
     const fullBefore = Buffer.from(await full.readonly.readFile('config.toml'));
     await assert.rejects(
-      declareCodexMcpServers(full.mutable, {
-        stripe: { url: 'https://a.test', bearer_token_env_var: 'K' },
-      }),
+      declareCodexMcpServers(
+        full.mutable,
+        { stripe: { url: 'https://a.test', bearer_token_env_var: 'K' } },
+        fullDeclarations,
+      ),
       /unsupported or malformed/,
     );
     assert.deepEqual(
