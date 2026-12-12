@@ -454,7 +454,9 @@ async function verifyNativePlugin(runtime, signal) {
     { signal, timeoutMs: 60_000, maxOutputBytes: 1024 * 1024 },
   );
   assert.equal(listed.exitCode, 0);
-  const plugins = JSON.parse(listed.stdout);
+  // The CLI also lists its runtime-bundled plugins. The installer has already
+  // checked the complete list; this probe selects the treatment's native row.
+  const plugins = JSON.parse(listed.stdout).filter(({ id }) => id === PLUGIN);
   assert.equal(plugins.length, 1);
   const installed = plugins[0];
   assert.equal(installed.id, PLUGIN);
@@ -476,6 +478,10 @@ async function verifyNativePlugin(runtime, signal) {
     const [root, home, id] = process.argv.slice(1);
     const manifest = JSON.parse(fs.readFileSync(path.join(root, '.claude-plugin', 'plugin.json'), 'utf8'));
     assert.equal(manifest.name, 'stripe');
+    const installed = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'plugins', 'installed_plugins.json'), 'utf8'));
+    assert.deepEqual(Object.keys(installed.plugins), [id]);
+    assert.equal(installed.plugins[id].length, 1);
+    assert.equal(installed.plugins[id][0].installPath, root);
     const settings = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8'));
     assert.equal(settings.enabledPlugins[id], true);
     fs.writeFileSync('plugin-verified.txt', 'native plugin verified\\n');
