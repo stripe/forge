@@ -15,6 +15,7 @@ import {
 } from '../../model/paths.ts';
 import type { PluginSelectionV1 } from '../../model/types.ts';
 import {
+  type CodexMcpServerDeclarations,
   prepareCodexPluginMcpRelocation,
   writeRelocatedPluginMcp,
 } from '../pluginMcp.ts';
@@ -46,8 +47,12 @@ export function createCodexPluginInstaller(options: {
   readonly adapterId: string;
   readonly executable: string;
   readonly layout?: CodexLayout;
+  readonly mcpDeclarations?: WeakMap<AbortSignal, CodexMcpServerDeclarations>;
 }): AgentPluginInstaller {
   const layout = resolveCodexLayout(options.layout);
+  const mcpDeclarations =
+    options.mcpDeclarations ??
+    new WeakMap<AbortSignal, CodexMcpServerDeclarations>();
   return Object.freeze({
     supportsMcpBearerAuth: true as const,
     preflight(
@@ -98,7 +103,10 @@ export function createCodexPluginInstaller(options: {
           }
           const { commands, signal } = installContext;
           signal.throwIfAborted();
-          await prepareCodexPluginConfiguration(home);
+          await prepareCodexPluginConfiguration(
+            home,
+            mcpDeclarations.get(signal),
+          );
           const native = (args: readonly string[]) =>
             run(
               commands,
@@ -255,7 +263,10 @@ export function createCodexPluginInstaller(options: {
             row.authPolicy !== installed.authPolicy
           )
             fail('installed plugin state or source');
-          await prepareCodexPluginConfiguration(home);
+          await prepareCodexPluginConfiguration(
+            home,
+            mcpDeclarations.get(signal),
+          );
           await verifyManifest(
             home,
             relative,
@@ -281,7 +292,14 @@ export function createCodexPluginInstaller(options: {
               relative,
               mcpServers,
             );
-            await declareCodexMcpServers(home, relocation.declarations);
+            mcpDeclarations.set(
+              signal,
+              await declareCodexMcpServers(
+                home,
+                relocation.declarations,
+                mcpDeclarations.get(signal),
+              ),
+            );
             await writeRelocatedPluginMcp(home, relocation);
             connections = Object.entries(relocation.declarations)
               .sort(([left], [right]) => (left < right ? -1 : 1))

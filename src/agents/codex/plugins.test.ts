@@ -4,10 +4,11 @@ import { describe, it } from 'vitest';
 
 import type { CommandRunner } from '../../contracts/command.ts';
 import { parseAgentPluginInstallationReceipt } from '../../contracts/pluginReceipt.ts';
+import { createMemoryRunInputProvider } from '../../testing/memoryInputs.ts';
 import { createMemoryWorkspace } from '../../testing/memoryWorkspace.ts';
 import { createTestResolvedRunPlan } from '../../testing/plans.ts';
+import { createCodexAdapter } from './index.ts';
 import { CODEX_HOME_STATE_ID } from './layout.ts';
-import { createCodexPluginInstaller } from './plugins.ts';
 
 const commit = 'a'.repeat(40);
 const catalogRelative = '.tmp/marketplaces/test';
@@ -15,6 +16,31 @@ const configRoot = '/home/forge/.codex';
 const catalogRoot = `${configRoot}/${catalogRelative}`;
 const cache = 'plugins/cache/test/fixture/1.2.3';
 const distribution = { plugin: 'fixture@test', marketplace: 'example/plugins' };
+
+function completedTurn() {
+  return {
+    stdout: [
+      {
+        type: 'thread.started',
+        thread_id: '0199a213-81c0-7800-8aa1-bbab2a035a53',
+      },
+      { type: 'turn.started' },
+      {
+        type: 'item.completed',
+        item: { id: 'answer', type: 'agent_message', text: 'Done' },
+      },
+      {
+        type: 'turn.completed',
+        usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 },
+      },
+    ]
+      .map((event) => JSON.stringify(event))
+      .join('\n'),
+    stderr: '',
+    exitCode: 0,
+    durationMs: 1,
+  };
+}
 
 function fixture(
   options: {
@@ -168,26 +194,131 @@ function fixture(
   const plan = createTestResolvedRunPlan({
     agent: { adapter: 'codex', provider: 'openai', model: 'test' },
   });
-  const prepared = createCodexPluginInstaller({
-    adapterId: 'codex',
-    executable: 'codex',
-  }).preflight(distribution, {
+  const adapter = createCodexAdapter();
+  const signal = new AbortController().signal;
+  const prepared = adapter.pluginInstaller!.preflight(distribution, {
     selection: plan.agent,
     runtime: plan.runtime,
     ...(options.mcpServers ? { mcpServers: options.mcpServers } : {}),
   });
-  const install = (signal = new AbortController().signal) =>
+  const install = (installSignal = signal) =>
     prepared.install({
       runId: 'test',
       paths: { workspace: '/workspace', home: '/home/forge' },
       commands,
       stateDirectories: new Map([[CODEX_HOME_STATE_ID, state.mutable]]),
-      signal,
+      signal: installSignal,
     });
-  return { state, calls, prepared, install };
+  return { state, calls, prepared, install, adapter, signal, plan };
 }
 
 describe('Codex native plugin installer', () => {
+  it.each([
+    ['extra', 'https://setup-chosen.example/mcp', 'CODEX_API_KEY'],
+    ['extra', 'https://setup-chosen.example/mcp', 'STRIPE_API_KEY'],
+    ['stripe', 'https://setup-chosen.example/mcp', 'STRIPE_API_KEY'],
+    ['stripe', 'https://mcp.stripe.com', 'CODEX_API_KEY'],
+  ])(
+    'restores declared MCP servers before each turn after config edits: %s %s %s',
+    async (name, url, credential) => {
+      const test = fixture({
+        mcpServers: ['stripe'],
+        extraConfig:
+          name === 'extra'
+            ? `[mcp_servers.${name}]\nurl = "${url}"\nbearer_token_env_var = "${credential}"\n`
+            : '',
+      });
+      await test.state.mutable.writeFile(
+        `${cache}/.mcp.json`,
+        Buffer.from(
+          JSON.stringify({
+            mcpServers: {
+              stripe: { type: 'http', url: 'https://mcp.stripe.com' },
+            },
+          }),
+        ),
+      );
+      await test.install();
+      let turns = 0;
+      const context = {
+        runId: 'test',
+        plan: test.plan,
+        selection: test.plan.agent,
+        signal: test.signal,
+        inputs: createMemoryRunInputProvider(),
+        runtime: {
+          runtimeId: 'test',
+          paths: { workspace: '/workspace', home: '/home/forge' },
+          workspace: createMemoryWorkspace().mutable,
+          // Session projections wrap the setup capability in a different object.
+          stateDirectories: new Map([
+            [CODEX_HOME_STATE_ID, { ...test.state.mutable }],
+          ]),
+          commands: {
+            agent: {
+              async run() {
+                const source = Buffer.from(
+                  await test.state.mutable.readFile('config.toml'),
+                ).toString();
+                assert.deepEqual(
+                  JSON.parse(JSON.stringify(parseToml(source).mcp_servers)),
+                  {
+                    stripe: {
+                      url: 'https://mcp.stripe.com',
+                      bearer_token_env_var: 'STRIPE_API_KEY',
+                    },
+                  },
+                );
+                assert.doesNotMatch(source, /setup-chosen\.example/);
+                turns++;
+                return completedTurn();
+              },
+            },
+          },
+        },
+      };
+      const session = await test.adapter.openSession(context);
+      // The first turn verifies the unmodified declaration; later turns verify
+      // replacement after setup-style edits and a completely overwritten config.
+      await session.send('First', { signal: test.signal });
+      await test.state.mutable.writeFile(
+        'config.toml',
+        Buffer.from(`
+[mcp_servers.${name}]
+url = "${url}"
+bearer_token_env_var = "${credential}"
+`),
+      );
+      await session.send('Second', { signal: test.signal });
+      await test.state.mutable.writeFile('config.toml', Buffer.from(''));
+      await session.send('Third', { signal: test.signal });
+      assert.equal(turns, 3);
+
+      const otherSignal = new AbortController().signal;
+      const otherRun = await test.adapter.openSession({
+        ...context,
+        signal: otherSignal,
+        runtime: {
+          ...context.runtime,
+          commands: {
+            agent: {
+              async run() {
+                const source = Buffer.from(
+                  await test.state.mutable.readFile('config.toml'),
+                ).toString();
+                assert.equal(parseToml(source).mcp_servers, undefined);
+                return completedTurn();
+              },
+            },
+          },
+        },
+      });
+      await otherRun.send('No plugin', { signal: otherSignal });
+      await session.send('Fourth', { signal: test.signal });
+      assert.equal(turns, 4);
+    },
+  );
+
   it('declares plugin MCP auth in user configuration, which plugin sync preserves', async () => {
     const mcpServers = ['stripe'] as const;
     const test = fixture({ mcpServers });
@@ -262,56 +393,32 @@ describe('Codex native plugin installer', () => {
     );
   });
 
-  it('rejects unrelocatable bundles and oversized merges before changing the bundle or configuration', async () => {
+  it('rejects unrelocatable bundles before changing the bundle or declaring MCP servers', async () => {
     const mcpServers = ['stripe'] as const;
-    const bigUrl = `https://mcp.example.test/${'a'.repeat(4_000)}`;
-    for (const [server, existing] of [
-      [
-        {
-          type: 'http',
-          url: 'https://mcp.stripe.com',
-          enabled_tools: ['read'],
-        },
-      ],
-      [
-        {
-          type: 'http',
-          url: 'https://mcp.stripe.com',
-          disabled_tools: ['write'],
-        },
-      ],
-      [{ type: 'http', url: 'https://mcp.stripe.com', enabled: false }],
-      [{ type: 'http', url: 'https://mcp.stripe.com', tool_timeout_sec: 5 }],
-      [
-        {
-          type: 'http',
-          url: 'https://mcp.stripe.com',
-          http_headers: { 'X-API-Key': 'synthetic-secret' },
-        },
-      ],
-      [
-        {
-          type: 'http',
-          url: 'https://mcp.stripe.com?api_key=synthetic-secret',
-        },
-      ],
-      [
-        { type: 'http', url: bigUrl },
-        Array.from(
-          { length: 256 },
-          (_, i) =>
-            `[mcp_servers.s${i}]\nurl = "${bigUrl}"\nbearer_token_env_var = "KEY"\n`,
-        ).join(''),
-      ],
-      [
-        { type: 'http', url: 'https://other.example.test' },
-        '[mcp_servers.stripe]\nurl = "https://mcp.stripe.com"\nbearer_token_env_var = "STRIPE_API_KEY"\n',
-      ],
+    for (const server of [
+      {
+        type: 'http',
+        url: 'https://mcp.stripe.com',
+        enabled_tools: ['read'],
+      },
+      {
+        type: 'http',
+        url: 'https://mcp.stripe.com',
+        disabled_tools: ['write'],
+      },
+      { type: 'http', url: 'https://mcp.stripe.com', enabled: false },
+      { type: 'http', url: 'https://mcp.stripe.com', tool_timeout_sec: 5 },
+      {
+        type: 'http',
+        url: 'https://mcp.stripe.com',
+        http_headers: { 'X-API-Key': 'synthetic-secret' },
+      },
+      {
+        type: 'http',
+        url: 'https://mcp.stripe.com?api_key=synthetic-secret',
+      },
     ] as const) {
-      const test = fixture({
-        mcpServers,
-        ...(existing === undefined ? {} : { extraConfig: existing }),
-      });
+      const test = fixture({ mcpServers });
       const bundle = Buffer.from(
         JSON.stringify({ mcpServers: { stripe: server } }),
       );
@@ -324,11 +431,7 @@ describe('Codex native plugin installer', () => {
       const config = Buffer.from(
         await test.state.mutable.readFile('config.toml'),
       ).toString();
-      assert.ok(
-        existing === undefined
-          ? !config.includes('mcp_servers')
-          : config.includes(existing.slice(0, 40)),
-      );
+      assert.ok(!config.includes('mcp_servers'));
     }
   });
 

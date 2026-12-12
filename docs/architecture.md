@@ -781,8 +781,9 @@ Your Dockerfile must provide (see [Forge's recipe](https://github.com/stripe/for
 
 - Non-root `forge:forge`, using the supplied `FORGE_UID` build argument and GID
   `10001`, with `HOME=/home/forge` and `/workspace`.
-- `/bin/sh`, Node 22+ at `/usr/local/bin/node`, Git, curl, and all three
+- `/bin/sh`, `/usr/bin/env`, Node 22+ at `/usr/local/bin/node`, Git, curl, and all three
   declared agent CLIs on `PATH`.
+- Linux `/proc/self/fd` for descriptor-relative filesystem operations.
 - An entrypoint/CMD that keeps the container running under the restrictions below.
 
 Before creating the eval workspace, Forge probes startup/shutdown, identity,
@@ -806,6 +807,22 @@ metadata alongside the immutable image ID. Forge limits CPU, memory, processes,
 and writable `/tmp`; drops Linux capabilities; blocks privilege escalation;
 and does not mount the Docker socket. Commands go through `docker exec` as
 argument lists, without an implicit shell.
+
+Active workspace and declared-state operations (`writeFile`, `readFile`,
+`inspect`, and `listFiles`) run through a packaged Node helper inside Docker.
+Forge sends requests and write bytes through stdin to `docker exec`, using a
+clean environment. The helper retains directory handles and refuses symlink
+traversal, so paths resolve inside the container. Linux-specific filesystem
+operations stay inside Docker, preserving support for Linux and macOS hosts.
+The helper shares the agent's user and resources, so its output and workspace
+contents remain untrusted.
+Its digest is recorded as `filesystemHelperSha256` in runtime metadata.
+
+Each call starts a helper process. Active transfers are capped at 64 MiB per
+file and listings at 100,000 entries; larger explicit limits are rejected.
+Custom `hostCommands` runners must forward `HostCommandOptions.stdin` as bytes
+and then close stdin. Preparation checks this and rejects incompatible runners.
+The helper ships with Forge; custom images need only the prerequisites above.
 
 #### Run-owned paths and mounts
 
@@ -860,13 +877,17 @@ settings writes or host cleanup.
 - **Setup:** All bind mounts are writable. A state mount goes under
   `/home/forge`, or under `/opt` when it will be sealed.
 - **Agent interaction:** `finalizeSetup` closes imports, stops admission of new
-  setup commands, and waits for active setup commands. If state must be sealed,
-  Forge starts a new container with the same host files and makes only those
-  state mounts read-only. Otherwise it keeps the setup container. Forge then
+  setup commands, and waits for active commands and filesystem operations.
+  If state must be sealed, Forge starts a new container with the same host files
+  and makes only those state mounts read-only. Otherwise it keeps the setup
+  container. Forge then
   verifies that every declared executable resolves to a regular file executable
-  by the final container user. No files are copied.
-- **Finish:** `quiesce` stops commands and the container before Forge reads
-  evidence; `dispose` removes the container and `R`.
+  by the final container user. Filesystem access resumes for agent interaction;
+  sealed state rejects writes. No files are copied.
+- **Finish:** `quiesce` stops new operations, waits for active commands and
+  filesystem operations, then stops the container. Evidence reads use host-side
+  read-only workspace and state views without a running container. `dispose`
+  removes the container and `R`.
 
 Trusted host code can use `PreparedRuntime.importHostFile` during setup to copy
 a SHA-256-verified file into declared state. Setup actions and agents cannot
@@ -949,7 +970,9 @@ Forge ships these adapters:
   it filters the run-owned user config to validated marketplace/plugin
   settings, project trust, and hook enablement/review state, then loads those
   settings. Plugins and sessions share the same writable home state. The
-  selected hook policy applies on every turn; see
+  adapter rebuilds `mcp_servers` before each turn from only the connections Forge
+  declared for that run, retained in host memory outside setup-writable state.
+  The selected hook policy applies on every turn; see
   [Marketplace plugin treatments](plugin-action.md) for its scope.
 
 - **OpenCode** uses an explicit OpenAI-compatible Chat Completions endpoint and
@@ -1327,7 +1350,8 @@ immediately following rendered `hook_additional_context` record. That following
 record supplies the system step; missing or mismatched pairs trigger fallback.
 Empty session-context bookkeeping is ignored. Prompt snapshots stay in the
 restricted native source and add a partial-detail warning until their per-call
-semantics can be normalized faithfully.
+semantics can be normalized faithfully. A snapshot's `contextRendering` key is
+accepted only when it is `announced`; any other value triggers fallback.
 
 Claude queued-command attachments support `commandMode: task-notification`
 with the known attachment shape and exactly one rendered text part. The part
@@ -1338,6 +1362,12 @@ in ATIF but are excluded from the judge projection: the judge cannot see the
 background task output or context they carry. Other modes, including unverified
 queued user prompts, and missing or mismatched text trigger `source_incomplete`
 with an `attachment/queued_command` diagnostic and line.
+
+Claude `local_command` system records, a slash command and its output, become
+ATIF system steps in native order holding their string `content`; `extra`
+identifies the native record type and the `local_command` subtype. They stay
+excluded from criterion judging. Missing or empty content triggers
+`source_incomplete`.
 
 Batching-reminder bookkeeping with the known model/text shape and no rendered
 content is omitted with a partial-detail warning that gives its record count
@@ -1571,10 +1601,12 @@ sets its own limits.
 
 ### Case tags
 
-`tags` is an optional flat map of string keys to string values for freeform
-case metadata. Keys must match `[a-z][a-z0-9_]*` (up to 128 bytes); values
-are non-blank, trimmed strings up to 256 bytes; a case may have up to 32
-tags. When a case defines `tags`, Forge carries them through the parsed case,
+`tags` is an optional map of string keys to strings or arrays of strings for
+freeform case metadata. Keys must match `[a-z][a-z0-9_]*` (up to 128 characters).
+Each string is nonblank, trimmed, and at most 256 UTF-16 code units. Arrays
+contain 1–32 strings; their order and duplicates are preserved, and a single
+element remains an array. A case may have up to 32 tags. When a case defines
+`tags`, Forge carries them through the parsed case,
 resolved plan (in `plan.case.tags`), and result (`case_tags` at the top level
 of `result.json`). Cases without `tags` produce no `tags` field in the parsed
 case, plan, or result. **Do not put sensitive data in tags.**
@@ -1582,7 +1614,9 @@ case, plan, or result. **Do not put sensitive data in tags.**
 ```yaml
 tags:
   difficulty: hard
-  product_area: billing
+  product_area:
+    - billing
+    - payments
 ```
 
 ### Criterion judging

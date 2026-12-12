@@ -31,6 +31,37 @@ async function temporaryRoot(): Promise<string> {
 }
 
 describe('host command runner with real subprocesses', () => {
+  it('forwards binary stdin through EOF and handles early subprocess exit', async () => {
+    const bytes = Buffer.alloc(2 * 1024 * 1024);
+    for (let index = 0; index < bytes.length; index += 1)
+      bytes[index] = index % 256;
+    // Capture is UTF-8, so compare through a binary-safe subprocess response.
+    const encoded = await runner.run(
+      node(
+        'const c=[]; process.stdin.on("data", b=>c.push(b)); process.stdin.on("end",()=>process.stdout.write(Buffer.concat(c).toString("base64")))',
+      ),
+      {
+        ...options,
+        maxOutputBytes: bytes.length * 2,
+        stdin: bytes,
+      },
+    );
+    assert.deepEqual(Buffer.from(encoded.stdout, 'base64'), bytes);
+    assert.equal(encoded.exitCode, 0);
+    assert.equal(
+      (await runner.run(node('process.exit(7)'), { ...options, stdin: bytes }))
+        .exitCode,
+      7,
+    );
+    assert.throws(
+      () =>
+        runner.run(node(''), {
+          ...options,
+          stdin: Buffer.alloc(64 * 1024 * 1024 + 64 * 1024 + 1),
+        }),
+      /stdin/,
+    );
+  });
   it('preserves literal argv, cwd, environment, stdout/stderr and unsuccessful exit status', async () => {
     const root = await temporaryRoot();
     const args = [
