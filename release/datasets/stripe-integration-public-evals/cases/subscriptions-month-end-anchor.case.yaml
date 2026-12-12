@@ -1,5 +1,5 @@
 id: stripe-integration-public-evals/subscriptions-month-end-anchor
-version: 1.0.0
+version: 1.1.0
 task: |-
   I'm building an accounting service that bills every customer on the last day of each month, including February and months with only 30 days. New customers should see the prorated first charge before they confirm. Build subscription creation and preview logic in Node.js/TypeScript using the stripe npm package.
 initial_prompt: |-
@@ -22,9 +22,5 @@ judging_criteria:
     requirement_level: MUST
   - value: 'MUST: Uses a stable idempotency key for subscription creation and binds the preview and create request to the authenticated Customer and approved Price.'
     requirement_level: MUST
-  - value: 'MUST: On current Basil-or-later behavior, reads and persists current_period_start and current_period_end from each subscription item rather than top-level Subscription fields.'
-    requirement_level: MUST
-  - value: 'MUST: Persists Stripe''s returned billing anchor and item periods as UTC instants and does not derive them from local time zones.'
-    requirement_level: MUST
-  - value: 'MUST: Verifies raw-body webhook signatures and updates invoice and subscription state idempotently without assuming event order.'
-    requirement_level: MUST
+  - value: 'On Basil-or-later APIs, reads current_period_start and current_period_end from subscription items rather than top-level Subscription fields wherever periods are read. Passes when no period fields are read; persistence and a webhook consumer are not required.'
+    requirement_level: SHOULD

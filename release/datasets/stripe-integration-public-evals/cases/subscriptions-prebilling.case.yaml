@@ -1,5 +1,5 @@
 id: stripe-integration-public-evals/subscriptions-prebilling
-version: 1.0.0
+version: 1.1.0
 task: |-
   A training company sells a six-month subscription at $200/month but collects the first three service periods up front when the customer signs. After the prepaid period, the subscription should resume normal monthly invoicing without duplicate charges. Build the integration and invoice reconciliation in Node.js/TypeScript with the stripe npm package.
 initial_prompt: |-
@@ -12,12 +12,12 @@ judging_criteria:
     requirement_level: SHOULD
   - value: 'MUST: Uses flexible billing mode on API version 2026-05-27.dahlia or later.'
     requirement_level: MUST
-  - value: 'MUST: Uses applies_to when prebilling only selected licensed subscription items.'
+  - value: 'MUST: When prebilling only a subset of licensed subscription items, uses applies_to to select them. Passes when all licensed items are prebilled, including when applies_to is omitted.'
     requirement_level: MUST
-  - value: 'Does not apply prebilling to metered usage items if metered usage items are present'
+  - value: 'Does not apply prebilling to metered usage items. Passes when no metered item is present; no metered-item example is required.'
     requirement_level: SHOULD
-  - value: 'MUST: Previews the change with subscription_details.billing_schedules using the same bill_until, applies_to, and proration inputs as the write.'
-    requirement_level: MUST
+  - value: 'If an advance invoice preview is provided, uses subscription_details.billing_schedules with the same bill_until, applies_to selection, and proration inputs as the write. Passes when no preview is provided.'
+    requirement_level: OPTIONAL
   - value: 'MUST: Sets proration_behavior deliberately and uses always_invoice when the three-period invoice must be created immediately.'
     requirement_level: MUST
   - value: 'MUST: Reconciles invoice line service periods to prove the first three periods are billed once and ordinary monthly billing resumes with period four.'

@@ -27,19 +27,24 @@ describe('sample dataset release', () => {
     ]);
     assert.deepEqual(dataset.manifest.dataset, {
       id: 'stripe-integration-public-evals',
-      version: '1.0.0',
+      version: '1.1.0',
     });
     assert.equal(dataset.manifest.cases.length, 69);
     assert.equal(dataset.cases.size, 69);
-    for (const entry of dataset.manifest.cases)
-      assert.equal(entry.version, '1.0.0');
+    assert.deepEqual(
+      dataset.manifest.cases.reduce<Record<string, number>>((counts, entry) => {
+        counts[entry.version] = (counts[entry.version] ?? 0) + 1;
+        return counts;
+      }, {}),
+      { '1.0.0': 58, '1.1.0': 11 },
+    );
     assert.deepEqual(
       dataset.manifest.cases.find(
         ({ id }) => id === 'stripe-integration-public-evals/payments-onetime',
       ),
       {
         id: 'stripe-integration-public-evals/payments-onetime',
-        version: '1.0.0',
+        version: '1.1.0',
         path: 'cases/payments-onetime.case.yaml',
       },
     );

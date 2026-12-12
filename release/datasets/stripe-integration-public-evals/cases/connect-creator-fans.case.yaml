@@ -1,5 +1,5 @@
 id: stripe-integration-public-evals/connect-creator-fans
-version: 1.0.0
+version: 1.1.0
 task: |-
   Build the Stripe Connect integration for a Patreon-like product where creators sell monthly access to fans. Fans pay monthly, creators receive 90%, and the platform keeps 10%. Keep signup and payment management integrated into the app. Provide Accounts v2 creation, embedded onboarding, recurring payment creation, fee collection, and readiness checks.
 initial_prompt: |-
@@ -26,11 +26,11 @@ judging_criteria:
     requirement_level: MUST
   - value: 'MUST: Uses Stripe embedded onboarding as the default onboarding flow.'
     requirement_level: MUST
-  - value: 'MUST: Gates live SaaS charges on configuration.merchant.capabilities.card_payments.status === ''active''.'
+  - value: 'MUST: Gates live fan charges on configuration.merchant.capabilities.card_payments.status === ''active''.'
     requirement_level: MUST
   - value: 'MUST: Creates recurring payments on the creator connected account and sets application_fee_percent to 10 on the Subscription.'
     requirement_level: MUST
-  - value: 'MUST: Configures Customer for the connected account and supplies customer_account on SetupIntent and Subscription creation.'
+  - value: 'MUST: Represents each fan as the customer and payer for direct-charge subscriptions on the creator connected account, using a customer identifier supported by the selected API surface: a customer-configured Account via customer_account, or a Customer on the connected account via customer. A separate SetupIntent is not required.'
     requirement_level: MUST
   - value: 'MUST: Provides an in-product path to the creator Express Dashboard.'
     requirement_level: MUST
