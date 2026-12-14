@@ -85,6 +85,20 @@ function queuedCommandRecord(
   };
 }
 
+const QUEUED_COMMAND_DELIVERY = {
+  source_uuid: 'source-1',
+  delivery_id: 'delivery-1',
+  origin: { kind: 'task-notification', producer: 'session-task' },
+  rowSource: 'recorded',
+  runId: 'run-1',
+};
+const PROMPT_SNAPSHOT_RENDERING_FLAGS = {
+  systemTurns: true,
+  toolChangeHeader: true,
+  inlineTools: false,
+  keptReminders: false,
+};
+
 async function conversationEvidence(records: readonly unknown[]) {
   return nativeEvidence(
     [
@@ -409,6 +423,12 @@ describe('Claude native evidence', () => {
         JSON.stringify({ type: 'system', subtype: 'stop_hook_summary' }),
         JSON.stringify({ type: 'system', subtype: 'turn_duration' }),
         JSON.stringify({
+          type: 'system',
+          subtype: 'informational',
+          level: 'notice',
+          content: 'Auto mode lets Claude handle permission prompts.',
+        }),
+        JSON.stringify({
           type: 'user',
           sessionId: 'session-1',
           message: { content: 'Do the task' },
@@ -731,6 +751,17 @@ describe('Claude native evidence', () => {
           },
         }),
         JSON.stringify({
+          type: 'attachment',
+          attachment: {
+            type: 'prompt_snapshot',
+            systemPrompt: ['System prompt'],
+            cliPrefix: 'CLI prefix',
+            tools: [{ name: 'Read' }],
+            ...PROMPT_SNAPSHOT_RENDERING_FLAGS,
+            contextRendering: 'announced',
+          },
+        }),
+        JSON.stringify({
           type: 'user',
           sessionId: 'session-1',
           message: { content: 'Do the task' },
@@ -746,26 +777,15 @@ describe('Claude native evidence', () => {
     if (evidence.kind !== 'available') {
       throw new Error('Expected available Claude evidence.');
     }
-    assert.deepEqual(evidence.warnings, [
-      {
+    assert.deepEqual(
+      evidence.warnings,
+      [2, 3, 4, 5].map((line) => ({
         code: 'unsupported_native_event',
         message:
           'Claude prompt snapshot detail was retained only in native evidence.',
-        path: 'line:2',
-      },
-      {
-        code: 'unsupported_native_event',
-        message:
-          'Claude prompt snapshot detail was retained only in native evidence.',
-        path: 'line:3',
-      },
-      {
-        code: 'unsupported_native_event',
-        message:
-          'Claude prompt snapshot detail was retained only in native evidence.',
-        path: 'line:4',
-      },
-    ]);
+        path: `line:${line}`,
+      })),
+    );
   });
 
   it('marks known Claude attachment context as omitted optional detail', async () => {
@@ -776,6 +796,10 @@ describe('Claude native evidence', () => {
           attachment: { type: 'nested_memory' },
         }),
         JSON.stringify({
+          type: 'attachment',
+          attachment: { type: 'deferred_tools_record', entries: [] },
+        }),
+        JSON.stringify({
           type: 'user',
           sessionId: 'session-1',
           message: { content: 'Do the task' },
@@ -791,13 +815,14 @@ describe('Claude native evidence', () => {
     if (evidence.kind !== 'available') {
       throw new Error('Expected available Claude evidence.');
     }
-    assert.deepEqual(evidence.warnings, [
-      {
+    assert.deepEqual(
+      evidence.warnings,
+      [1, 2].map((line) => ({
         code: 'unsupported_native_event',
         message: 'Known Claude attachment context was omitted from ATIF.',
-        path: 'line:1',
-      },
-    ]);
+        path: `line:${line}`,
+      })),
+    );
   });
 
   it('omits batching reminder bookkeeping with an explicit warning', async () => {
@@ -867,6 +892,54 @@ describe('Claude native evidence', () => {
     );
     assert.deepEqual(evidence.warnings, []);
   });
+
+  it('retains a queued task notification with the delivery keys Claude Code 2.1.332 adds', async () => {
+    const record = queuedCommandRecord();
+    const evidence = await conversationEvidence([
+      {
+        ...record,
+        attachment: { ...record.attachment, ...QUEUED_COMMAND_DELIVERY },
+        renderedInHumanTurn: record.rendered,
+        renderedRole: 'system',
+      },
+    ]);
+    assert.equal(evidence.kind, 'available');
+    if (evidence.kind !== 'available') return;
+    assert.equal(
+      parseAtifTrajectory(evidence.trajectory).steps[1]?.message,
+      record.rendered[0]!.content,
+    );
+    assert.deepEqual(evidence.warnings, []);
+  });
+
+  for (const { description, delivery } of [
+    {
+      description: 'an unknown key beside the delivery keys',
+      delivery: { ...QUEUED_COMMAND_DELIVERY, futureKey: 'x' },
+    },
+    {
+      description: 'only some of the delivery keys',
+      delivery: {
+        source_uuid: QUEUED_COMMAND_DELIVERY.source_uuid,
+        delivery_id: QUEUED_COMMAND_DELIVERY.delivery_id,
+      },
+    },
+  ]) {
+    it(`rejects a queued task notification with ${description}`, async () => {
+      const record = queuedCommandRecord();
+      const evidence = await conversationEvidence([
+        { ...record, attachment: { ...record.attachment, ...delivery } },
+      ]);
+      assert.deepEqual(evidence, {
+        kind: 'unavailable',
+        reason: {
+          code: 'source_incomplete',
+          message:
+            'Claude session evidence could not be normalized safely (attachment/queued_command at line 2).',
+        },
+      });
+    });
+  }
 
   for (const mode of ['prompt', 'future-mode']) {
     it(`rejects queued ${mode} with an otherwise accepted task notification`, async () => {
@@ -1160,6 +1233,35 @@ describe('Claude native evidence', () => {
           type: 'prompt_snapshot',
           systemPrompt: ['System prompt'],
           contextRendering: 'future',
+        },
+      },
+    },
+    {
+      description: 'prompt snapshot with only some rendering flags',
+      diagnosticKind: 'attachment/prompt_snapshot',
+      record: {
+        type: 'attachment',
+        attachment: {
+          type: 'prompt_snapshot',
+          systemPrompt: ['System prompt'],
+          cliPrefix: 'CLI prefix',
+          tools: [],
+          systemTurns: true,
+        },
+      },
+    },
+    {
+      description: 'prompt snapshot with a non-boolean rendering flag',
+      diagnosticKind: 'attachment/prompt_snapshot',
+      record: {
+        type: 'attachment',
+        attachment: {
+          type: 'prompt_snapshot',
+          systemPrompt: ['System prompt'],
+          cliPrefix: 'CLI prefix',
+          tools: [],
+          ...PROMPT_SNAPSHOT_RENDERING_FLAGS,
+          inlineTools: 'future',
         },
       },
     },

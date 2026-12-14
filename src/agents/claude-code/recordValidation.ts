@@ -30,6 +30,7 @@ const IGNORED_RECORD_TYPES = [
   'tools-used',
 ];
 const SYSTEM_SUBTYPE_RULES: ReadonlyMap<string, RecordRule> = new Map([
+  ['informational', acceptIgnoredRecord],
   ['stop_hook_summary', acceptIgnoredRecord],
   ['turn_duration', acceptIgnoredRecord],
   ['api_error', validateRetriedApiError],
