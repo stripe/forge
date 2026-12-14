@@ -1342,7 +1342,8 @@ deferred tool definitions, is omitted with a partial-detail warning like
 Claude queued-command attachments support `commandMode: task-notification`
 with the known attachment shape and exactly one rendered text part. The shape
 is the original four keys or, from Claude Code 2.1.332, those four plus exactly
-`source_uuid`, `delivery_id`, `origin`, `rowSource` and `runId`. The part
+`source_uuid`, `delivery_id`, `origin`, `rowSource` and `runId`, and a
+subagent's notification also adds `usage`. The part
 must be a newline-delimited `system-reminder` ending in one complete
 `task-notification` payload that exactly equals the prompt; header text is
 retained. This becomes a system step without adding a user turn. Notices stay

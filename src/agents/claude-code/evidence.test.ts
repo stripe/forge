@@ -92,6 +92,7 @@ const QUEUED_COMMAND_DELIVERY = {
   rowSource: 'recorded',
   runId: 'run-1',
 };
+const QUEUED_AGENT_USAGE = { totalTokens: 100, toolUses: 1, durationMs: 2000 };
 const PROMPT_SNAPSHOT_RENDERING_FLAGS = {
   systemTurns: true,
   toolChangeHeader: true,
@@ -893,24 +894,47 @@ describe('Claude native evidence', () => {
     assert.deepEqual(evidence.warnings, []);
   });
 
-  it('retains a queued task notification with the delivery keys Claude Code 2.1.332 adds', async () => {
-    const record = queuedCommandRecord();
-    const evidence = await conversationEvidence([
-      {
-        ...record,
-        attachment: { ...record.attachment, ...QUEUED_COMMAND_DELIVERY },
-        renderedInHumanTurn: record.rendered,
-        renderedRole: 'system',
-      },
-    ]);
-    assert.equal(evidence.kind, 'available');
-    if (evidence.kind !== 'available') return;
-    assert.equal(
-      parseAtifTrajectory(evidence.trajectory).steps[1]?.message,
-      record.rendered[0]!.content,
-    );
-    assert.deepEqual(evidence.warnings, []);
-  });
+  for (const { description, delivery } of [
+    {
+      description: 'the delivery keys Claude Code 2.1.332 adds',
+      delivery: QUEUED_COMMAND_DELIVERY,
+    },
+    {
+      description:
+        'the delivery keys and the usage a subagent notification adds',
+      delivery: { ...QUEUED_COMMAND_DELIVERY, usage: QUEUED_AGENT_USAGE },
+    },
+  ]) {
+    it(`retains a queued task notification with ${description}`, async () => {
+      const record = queuedCommandRecord();
+      const evidence = await conversationEvidence([
+        {
+          ...record,
+          attachment: { ...record.attachment, ...delivery },
+          renderedInHumanTurn: [
+            {
+              content:
+                '<system-reminder>\nSynthetic same-turn header.\n<task-notification>Background task finished.</task-notification>\n</system-reminder>',
+            },
+          ],
+          renderedRole: 'system',
+        },
+      ]);
+      assert.equal(evidence.kind, 'available');
+      if (evidence.kind !== 'available') return;
+      assert.deepEqual(parseAtifTrajectory(evidence.trajectory).steps[1], {
+        step_id: 2,
+        source: 'system',
+        message: record.rendered[0]!.content,
+        timestamp: record.timestamp,
+        extra: {
+          native_record_type: 'attachment',
+          attachment_type: 'queued_command',
+        },
+      });
+      assert.deepEqual(evidence.warnings, []);
+    });
+  }
 
   for (const { description, delivery } of [
     {
@@ -923,6 +947,10 @@ describe('Claude native evidence', () => {
         source_uuid: QUEUED_COMMAND_DELIVERY.source_uuid,
         delivery_id: QUEUED_COMMAND_DELIVERY.delivery_id,
       },
+    },
+    {
+      description: 'usage without the delivery keys',
+      delivery: { usage: QUEUED_AGENT_USAGE },
     },
   ]) {
     it(`rejects a queued task notification with ${description}`, async () => {

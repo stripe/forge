@@ -791,7 +791,8 @@ function addQueuedCommand(
   if (
     !(
       hasExactKeys(attachment, QUEUED_COMMAND_KEYS) ||
-      hasExactKeys(attachment, DELIVERED_QUEUED_COMMAND_KEYS)
+      hasExactKeys(attachment, DELIVERED_QUEUED_COMMAND_KEYS) ||
+      hasExactKeys(attachment, [...DELIVERED_QUEUED_COMMAND_KEYS, 'usage'])
     ) ||
     typeof attachment.prompt !== 'string' ||
     attachment.prompt.length === 0 ||
