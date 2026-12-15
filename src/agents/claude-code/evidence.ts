@@ -440,22 +440,8 @@ const finalMetricsField = (
   );
   if (costState === undefined) return {};
   const cost = sessionCost(costState.record);
-  if (cost === undefined) {
-    warnings.push(
-      omittedValueWarning(
-        'Claude Code wrote a cost-state record in an unknown shape; the session cost was omitted.',
-        costState.line,
-      ),
-    );
-    return {};
-  }
-  if (cost.hasUnknownModelCost) {
-    warnings.push(
-      omittedValueWarning(
-        'Claude Code could not price every model call; the session cost was omitted.',
-        costState.line,
-      ),
-    );
+  if ('omittedBecause' in cost) {
+    warnings.push(omittedValueWarning(cost.omittedBecause, costState.line));
     return {};
   }
   return { final_metrics: { total_cost_usd: cost.totalCostUsd } };

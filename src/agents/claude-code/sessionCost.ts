@@ -1,8 +1,18 @@
 import { hasExactKeys, plainRecord } from './recordShape.ts';
 import type { SessionRecord } from './sessionRecord.ts';
 
-export interface ClaudeSessionCost {
+export interface PricedSessionCost {
   readonly totalCostUsd: number;
+}
+
+export interface OmittedSessionCost {
+  readonly omittedBecause: string;
+}
+
+export type ClaudeSessionCost = PricedSessionCost | OmittedSessionCost;
+
+interface KnownCostState {
+  readonly totalCostUSD: number;
   readonly hasUnknownModelCost: boolean;
 }
 
@@ -39,23 +49,30 @@ const MODEL_USAGE_KEYS_WITH_CACHE_LIFETIMES = [
   'cacheCreationEphemeral1hInputTokens',
 ];
 
+const UNKNOWN_SHAPE_MESSAGE =
+  'Claude Code wrote a cost-state record in an unknown shape; the session cost was omitted.';
+const UNPRICED_MESSAGE =
+  'Claude Code could not price every model call; the session cost was omitted.';
+
 /**
- * The session's cost so far, read from a Claude Code `cost-state` record in a shape Claude Code is known to write.
+ * The session's cost so far from a Claude Code `cost-state` record, or why it can't be reported.
  *
- * @returns Undefined for any other shape, including an unknown or missing key at either level.
+ * @returns The total only for a fully priced record in a shape Claude Code is known to write; any other shape, including an unknown or missing key at either level, is omitted.
  */
-export const sessionCost = (
-  record: SessionRecord,
-): ClaudeSessionCost | undefined => {
+export const sessionCost = (record: SessionRecord): ClaudeSessionCost => {
   const costState = plainRecord(record);
-  if (costState === undefined || !hasKnownShape(costState)) return undefined;
-  return {
-    totalCostUsd: costState.totalCostUSD as number,
-    hasUnknownModelCost: costState.hasUnknownModelCost as boolean,
-  };
+  if (costState === undefined || !isKnownCostState(costState)) {
+    return { omittedBecause: UNKNOWN_SHAPE_MESSAGE };
+  }
+  if (costState.hasUnknownModelCost) {
+    return { omittedBecause: UNPRICED_MESSAGE };
+  }
+  return { totalCostUsd: costState.totalCostUSD };
 };
 
-const hasKnownShape = (costState: Record<string, unknown>): boolean => {
+const isKnownCostState = (
+  costState: Record<string, unknown>,
+): costState is Record<string, unknown> & KnownCostState => {
   const modelUsage = plainRecord(costState.modelUsage);
   return (
     modelUsage !== undefined &&

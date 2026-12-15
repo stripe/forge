@@ -597,6 +597,42 @@ describe('Claude native evidence', () => {
       ]);
     });
 
+    it("reads the cost-state Claude Code writes as the session's last line", async () => {
+      const evidence = await nativeEvidence(
+        [
+          { type: 'user', sessionId: 'session-1', message: { content: 'Hi' } },
+          {
+            type: 'assistant',
+            sessionId: 'session-1',
+            message: { content: 'Hello' },
+          },
+          COST_STATE,
+        ]
+          .map((record) => JSON.stringify(record))
+          .join('\n'),
+      );
+
+      if (evidence.kind !== 'available') {
+        throw new Error('Expected available Claude evidence.');
+      }
+      assert.deepEqual(parseAtifTrajectory(evidence.trajectory).final_metrics, {
+        total_cost_usd: 0.052477050000000004,
+      });
+      assert.deepEqual(evidence.warnings, []);
+    });
+
+    it('takes the cost from a known last cost-state after one in an unknown shape', async () => {
+      const { trajectory, warnings } = await costEvidence([
+        { ...COST_STATE, newTotal: 1 },
+        COST_STATE,
+      ]);
+
+      assert.deepEqual(trajectory.final_metrics, {
+        total_cost_usd: 0.052477050000000004,
+      });
+      assert.deepEqual(warnings, []);
+    });
+
     it('omits the cost when only the last cost-state has an unknown shape', async () => {
       const { trajectory, warnings } = await costEvidence([
         COST_STATE,

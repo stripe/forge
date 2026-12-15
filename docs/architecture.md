@@ -1324,10 +1324,12 @@ values.
 
 A Claude session's last `cost-state` record supplies
 `final_metrics.total_cost_usd` from its `totalCostUSD`, Claude Code's running
-total for the session. Only that last record is read, and only in a shape
-Claude Code is known to write. When it reports `hasUnknownModelCost`, or has any
-other shape, the cost is omitted with a partial-detail warning and the
-conversation converts as before. A session without one has no `final_metrics`.
+total for the session. Only that last record is read, and only in the shape
+Claude Code is known to write: its twelve top-level keys, with per-model usage
+in the seven-key form or the nine-key form that splits cache writes by
+lifetime. When it reports `hasUnknownModelCost`, or has any other shape, the
+cost is omitted with a partial-detail warning, so the evidence is partial; the
+steps are unchanged. A session without one has no `final_metrics`.
 
 Claude attachment records with string-valued `rendered[].content` become ATIF
 system steps in native order, retaining rendered text and valid timestamps;
