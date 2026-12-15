@@ -33,6 +33,27 @@ const MAX_SESSION_BYTES = 16 * 1024 * 1024;
 const MAX_SESSION_LINES = 100_000;
 const MAX_SESSION_LINE_BYTES = 1024 * 1024;
 const MAX_RENDERED_ATTACHMENT_PARTS = 64;
+const QUEUED_COMMAND_KEYS = ['type', 'commandMode', 'prompt', 'timestamp'];
+const DELIVERED_QUEUED_COMMAND_KEYS = [
+  ...QUEUED_COMMAND_KEYS,
+  'source_uuid',
+  'delivery_id',
+  'origin',
+  'rowSource',
+  'runId',
+];
+const PROMPT_SNAPSHOT_TOOL_KEYS = [
+  'type',
+  'systemPrompt',
+  'cliPrefix',
+  'tools',
+];
+const PROMPT_SNAPSHOT_RENDERING_FLAGS = [
+  'systemTurns',
+  'toolChangeHeader',
+  'inlineTools',
+  'keptReminders',
+];
 const HOOK_ATTACHMENT_RECORD_KEYS = new Set([
   'attachment',
   'cwd',
@@ -53,6 +74,7 @@ const OMITTED_ATTACHMENT_TYPES = new Set([
   'command_permissions',
   'compact_file_reference',
   'deferred_tools_delta',
+  'deferred_tools_record',
   'dynamic_skill',
   'file',
   'invoked_skills',
@@ -767,7 +789,11 @@ function addQueuedCommand(
     );
   }
   if (
-    !hasExactKeys(attachment, ['type', 'commandMode', 'prompt', 'timestamp']) ||
+    !(
+      hasExactKeys(attachment, QUEUED_COMMAND_KEYS) ||
+      hasExactKeys(attachment, DELIVERED_QUEUED_COMMAND_KEYS) ||
+      hasExactKeys(attachment, [...DELIVERED_QUEUED_COMMAND_KEYS, 'usage'])
+    ) ||
     typeof attachment.prompt !== 'string' ||
     attachment.prompt.length === 0 ||
     typeof attachment.timestamp !== 'string' ||
@@ -946,7 +972,15 @@ function isPromptSnapshot(value: Readonly<Record<string, unknown>>): boolean {
   return (
     (contextRendering === undefined || contextRendering === 'announced') &&
     (hasExactKeys(snapshot, ['type', 'systemPrompt']) ||
-      hasExactKeys(snapshot, ['type', 'systemPrompt', 'cliPrefix', 'tools'])) &&
+      hasExactKeys(snapshot, PROMPT_SNAPSHOT_TOOL_KEYS) ||
+      hasExactKeys(snapshot, [
+        ...PROMPT_SNAPSHOT_TOOL_KEYS,
+        ...PROMPT_SNAPSHOT_RENDERING_FLAGS,
+      ])) &&
+    PROMPT_SNAPSHOT_RENDERING_FLAGS.every(
+      (flag) =>
+        snapshot[flag] === undefined || typeof snapshot[flag] === 'boolean',
+    ) &&
     Array.isArray(systemPrompt) &&
     systemPrompt.every((part) => typeof part === 'string') &&
     (cliPrefix === undefined ||

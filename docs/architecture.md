@@ -1351,10 +1351,18 @@ record supplies the system step; missing or mismatched pairs trigger fallback.
 Empty session-context bookkeeping is ignored. Prompt snapshots stay in the
 restricted native source and add a partial-detail warning until their per-call
 semantics can be normalized faithfully. A snapshot's `contextRendering` key is
-accepted only when it is `announced`; any other value triggers fallback.
+accepted only when it is `announced`; any other value triggers fallback. A
+snapshot with tools may also carry exactly the boolean flags `systemTurns`,
+`toolChangeHeader`, `inlineTools` and `keptReminders`, as Claude Code 2.1.345
+writes for some models. An unrendered `deferred_tools_record` attachment, the
+deferred tool definitions, is omitted with a partial-detail warning like
+`deferred_tools_delta`.
 
 Claude queued-command attachments support `commandMode: task-notification`
-with the known attachment shape and exactly one rendered text part. The part
+with the known attachment shape and exactly one rendered text part. The shape
+is the original four keys or, from Claude Code 2.1.332, those four plus exactly
+`source_uuid`, `delivery_id`, `origin`, `rowSource` and `runId`, and a
+subagent's notification also adds `usage`. The part
 must be a newline-delimited `system-reminder` ending in one complete
 `task-notification` payload that exactly equals the prompt; header text is
 retained. This becomes a system step without adding a user turn. Notices stay
@@ -1373,7 +1381,9 @@ Batching-reminder bookkeeping with the known model/text shape and no rendered
 content is omitted with a partial-detail warning that gives its record count
 and first line, regardless of repetition. Recognized `api_error` system records
 from `request_retry` are ignored like `turn_duration`: they add no step or
-warning and do not reduce normalization completeness. Retry error bodies stay
+warning and do not reduce normalization completeness. So are `informational`
+system records, the terminal's notices such as a permission-mode explanation,
+which Claude Code doesn't send to the model. Retry error bodies stay
 in the restricted native source. Compaction boundaries and summary flags
 remain `source_incomplete`, with their location and the unresolved loss of
 earlier turns made explicit.
