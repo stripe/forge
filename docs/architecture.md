@@ -1322,6 +1322,13 @@ as an invalid timestamp instead adds a partial-evidence warning. Unsupported
 record diagnostics identify a safe category and line number, never payload
 values.
 
+A Claude session's last `cost-state` record supplies
+`final_metrics.total_cost_usd` from its `totalCostUSD`, Claude Code's running
+total for the session. Only that last record is read, and only in a shape
+Claude Code is known to write. When it reports `hasUnknownModelCost`, or has any
+other shape, the cost is omitted with a partial-detail warning and the
+conversation converts as before. A session without one has no `final_metrics`.
+
 Claude attachment records with string-valued `rendered[].content` become ATIF
 system steps in native order, retaining rendered text and valid timestamps;
 `extra` identifies the native record and attachment types. They stay excluded

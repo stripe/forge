@@ -18,7 +18,6 @@ const IGNORED_RECORD_TYPES = [
   'api-request-blob',
   'api-request-route',
   'api-request-shape',
-  'cost-state',
   'custom-title',
   'file-history-snapshot',
   'last-prompt',
@@ -39,6 +38,7 @@ const SYSTEM_SUBTYPE_RULES: ReadonlyMap<string, RecordRule> = new Map([
 const RECORD_TYPE_RULES: ReadonlyMap<string, RecordRule> = new Map([
   ['user', acceptConvertedRecord],
   ['assistant', acceptConvertedRecord],
+  ['cost-state', acceptConvertedRecord],
   ['attachment', validateAttachmentType],
   ['atis-latch', validateAtisLatch],
   ['system', validateSystemRecord],

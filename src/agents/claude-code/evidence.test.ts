@@ -99,6 +99,39 @@ const PROMPT_SNAPSHOT_RENDERING_FLAGS = {
   inlineTools: false,
   keptReminders: false,
 };
+// Claude Code 2.1.347's record from a saved interactive session.
+const COST_STATE = {
+  type: 'cost-state',
+  sessionId: 'session-1',
+  totalCostUSD: 0.052477050000000004,
+  totalAPIDuration: 7660,
+  totalAPIDurationWithoutRetries: 7295,
+  totalToolDuration: 41,
+  totalLinesAdded: 3,
+  totalLinesRemoved: 2,
+  totalDuration: 166719,
+  startTime: 1797367877185,
+  modelUsage: {
+    'claude-sonnet-4-6': {
+      inputTokens: 972,
+      outputTokens: 419,
+      thinkingTokens: 66,
+      cacheReadInputTokens: 135066,
+      cacheCreationInputTokens: 735,
+      cacheCreationEphemeral5mInputTokens: 735,
+      cacheCreationEphemeral1hInputTokens: 0,
+      webSearchRequests: 0,
+      costUSD: 0.052477050000000004,
+    },
+  },
+  hasUnknownModelCost: false,
+};
+const UNKNOWN_COST_STATE_WARNING = {
+  code: 'value_omitted',
+  message:
+    'Claude Code wrote a cost-state record in an unknown shape; the session cost was omitted.',
+  path: 'line:2',
+};
 
 async function conversationEvidence(records: readonly unknown[]) {
   return nativeEvidence(
@@ -464,7 +497,6 @@ describe('Claude native evidence', () => {
         'api-request-blob',
         'api-request',
         'tools-used',
-        'cost-state',
       ].map((type) => ({ type, sessionId: 'session-1' })),
     );
 
@@ -480,6 +512,153 @@ describe('Claude native evidence', () => {
       ],
     );
     assert.deepEqual(evidence.warnings, []);
+  });
+
+  describe('session cost', () => {
+    const costEvidence = async (records: readonly unknown[]) => {
+      const evidence = await conversationEvidence(records);
+      if (evidence.kind !== 'available') {
+        throw new Error('Expected available Claude evidence.');
+      }
+      const trajectory = parseAtifTrajectory(evidence.trajectory);
+      assert.deepEqual(
+        trajectory.steps.map(({ source, message }) => ({ source, message })),
+        [
+          { source: 'user', message: 'Do the task' },
+          { source: 'agent', message: 'Done' },
+        ],
+      );
+      return { trajectory, warnings: evidence.warnings };
+    };
+
+    it("fills the trajectory's total cost from Claude Code 2.1.347's cost-state", async () => {
+      const { trajectory, warnings } = await costEvidence([COST_STATE]);
+
+      assert.deepEqual(trajectory.final_metrics, {
+        total_cost_usd: 0.052477050000000004,
+      });
+      assert.deepEqual(warnings, []);
+    });
+
+    it('fills the total cost from the 2.1.273 cost-state shape', async () => {
+      const { trajectory, warnings } = await costEvidence([
+        {
+          ...COST_STATE,
+          totalCostUSD: 0.12914025,
+          modelUsage: {
+            'claude-sonnet-4-6': {
+              inputTokens: 3,
+              outputTokens: 12,
+              thinkingTokens: 0,
+              cacheReadInputTokens: 0,
+              cacheCreationInputTokens: 34387,
+              webSearchRequests: 0,
+              costUSD: 0.12914025,
+            },
+          },
+        },
+      ]);
+
+      assert.deepEqual(trajectory.final_metrics, {
+        total_cost_usd: 0.12914025,
+      });
+      assert.deepEqual(warnings, []);
+    });
+
+    it('takes the session total from the last of several cost-state records', async () => {
+      const { trajectory } = await costEvidence([
+        { ...COST_STATE, totalCostUSD: 0.01 },
+        { ...COST_STATE, totalCostUSD: 0.03 },
+      ]);
+
+      assert.deepEqual(trajectory.final_metrics, { total_cost_usd: 0.03 });
+    });
+
+    it('leaves final_metrics out when the session wrote no cost-state', async () => {
+      const { trajectory, warnings } = await costEvidence([]);
+
+      assert.equal(Object.hasOwn(trajectory, 'final_metrics'), false);
+      assert.deepEqual(warnings, []);
+    });
+
+    it('omits a cost Claude Code could not fully price', async () => {
+      const { trajectory, warnings } = await costEvidence([
+        { ...COST_STATE, hasUnknownModelCost: true },
+      ]);
+
+      assert.equal(Object.hasOwn(trajectory, 'final_metrics'), false);
+      assert.deepEqual(warnings, [
+        {
+          code: 'value_omitted',
+          message:
+            'Claude Code could not price every model call; the session cost was omitted.',
+          path: 'line:2',
+        },
+      ]);
+    });
+
+    it('omits the cost when only the last cost-state has an unknown shape', async () => {
+      const { trajectory, warnings } = await costEvidence([
+        COST_STATE,
+        { ...COST_STATE, newTotal: 1 },
+      ]);
+
+      assert.equal(Object.hasOwn(trajectory, 'final_metrics'), false);
+      assert.deepEqual(warnings, [
+        { ...UNKNOWN_COST_STATE_WARNING, path: 'line:3' },
+      ]);
+    });
+
+    const usage = COST_STATE.modelUsage['claude-sonnet-4-6'];
+    for (const { description, record } of [
+      {
+        description: 'an extra top-level key',
+        record: { ...COST_STATE, newTotal: 1 },
+      },
+      {
+        description: 'an unknown modelUsage key',
+        record: {
+          ...COST_STATE,
+          modelUsage: { 'claude-sonnet-4-6': { ...usage, newTokens: 1 } },
+        },
+      },
+      {
+        description: 'a modelUsage entry missing a key',
+        record: {
+          ...COST_STATE,
+          modelUsage: {
+            'claude-sonnet-4-6': {
+              inputTokens: 1,
+              outputTokens: 1,
+              costUSD: 0.1,
+            },
+          },
+        },
+      },
+      {
+        description: 'a string totalCostUSD',
+        record: { ...COST_STATE, totalCostUSD: '0.05' },
+      },
+      {
+        description: 'a negative totalDuration',
+        record: { ...COST_STATE, totalDuration: -1 },
+      },
+      {
+        description: 'a missing sessionId',
+        record: { ...COST_STATE, sessionId: undefined },
+      },
+      {
+        description: 'a non-object modelUsage',
+        record: { ...COST_STATE, modelUsage: 'claude-sonnet-4-6' },
+      },
+    ]) {
+      it(`omits the cost and still converts a cost-state with ${description}`, async () => {
+        const { trajectory, warnings } = await costEvidence([record]);
+
+        assert.equal(Object.hasOwn(trajectory, 'final_metrics'), false);
+        assert.deepEqual(warnings, [UNKNOWN_COST_STATE_WARNING]);
+      });
+    }
   });
 
   it('maps rendered Claude attachments to ATIF system steps', async () => {
@@ -1518,7 +1697,7 @@ describe('Claude native evidence', () => {
     },
     {
       description: 'an ignored record from another session',
-      records: [{ type: 'cost-state', sessionId: 'other-session' }],
+      records: [{ type: 'tools-used', sessionId: 'other-session' }],
       reason: {
         code: 'source_invalid',
         message:

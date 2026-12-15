@@ -33,6 +33,34 @@ const selection = {
   provider: 'anthropic',
   model: 'claude-test',
 };
+const TURN_COST_USD = 0.01;
+
+const costStateRecord = (totalCostUSD: number) => ({
+  type: 'cost-state',
+  sessionId: SESSION_ID,
+  totalCostUSD,
+  totalAPIDuration: 1000,
+  totalAPIDurationWithoutRetries: 1000,
+  totalToolDuration: 0,
+  totalLinesAdded: 1,
+  totalLinesRemoved: 0,
+  totalDuration: 2000,
+  startTime: 1797358683642,
+  modelUsage: {
+    [selection.model]: {
+      inputTokens: 10,
+      outputTokens: 20,
+      thinkingTokens: 0,
+      cacheReadInputTokens: 0,
+      cacheCreationInputTokens: 0,
+      cacheCreationEphemeral5mInputTokens: 0,
+      cacheCreationEphemeral1hInputTokens: 0,
+      webSearchRequests: 0,
+      costUSD: totalCostUSD,
+    },
+  },
+  hasUnknownModelCost: false,
+});
 
 async function fixture(
   root: string,
@@ -138,6 +166,7 @@ async function fixture(
                 },
               ]
             : []),
+          costStateRecord(TURN_COST_USD * (turnIndex + 1)),
         ])
         .map((record) => JSON.stringify(record))
         .join('\n')}\n`;
@@ -166,7 +195,7 @@ async function fixture(
             type: 'result',
             result: response,
             session_id: SESSION_ID,
-            total_cost_usd: 0.01,
+            total_cost_usd: TURN_COST_USD,
           },
         ]
           .map((record) => JSON.stringify(record))
@@ -260,6 +289,10 @@ it('runs the real Claude adapter through two turns, native selection, redaction,
   const trajectory = parseAtifTrajectory(
     await artifact(completed.location, 'trajectory.json'),
   );
+  assert.equal(verified.result.agent.cost_usd, 2 * TURN_COST_USD);
+  assert.deepEqual(trajectory.final_metrics, {
+    total_cost_usd: verified.result.agent.cost_usd,
+  });
   assert.deepEqual(
     trajectory.steps
       .filter(({ source }) => source === 'user')

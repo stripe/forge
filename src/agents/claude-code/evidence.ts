@@ -26,6 +26,7 @@ import {
 import { incompleteRecord } from './incompleteRecord.ts';
 import { hasExactKeys, plainRecord } from './recordShape.ts';
 import { validateRecord } from './recordValidation.ts';
+import { sessionCost } from './sessionCost.ts';
 import type { SessionBlock, SessionRecord } from './sessionRecord.ts';
 import { isSafeSessionId } from './stream.ts';
 
@@ -401,6 +402,7 @@ function recordsToAtif(
       'no complete conversation',
     );
   }
+  const finalMetrics = finalMetricsField(records, warnings);
   return {
     trajectory: {
       schema_version: ATIF_SCHEMA_VERSION,
@@ -411,6 +413,7 @@ function recordsToAtif(
         model_name: input.model,
       },
       steps,
+      ...finalMetrics,
     },
     warnings: [
       ...warnings,
@@ -425,6 +428,38 @@ function recordsToAtif(
     ],
   };
 }
+
+type FinalMetricsField = Pick<AtifTrajectoryV1_8, 'final_metrics'>;
+
+const finalMetricsField = (
+  records: readonly LocatedSessionRecord[],
+  warnings: AgentNativeEvidenceWarning[],
+): FinalMetricsField => {
+  const costState = records.findLast(
+    ({ record }) => record.type === 'cost-state',
+  );
+  if (costState === undefined) return {};
+  const cost = sessionCost(costState.record);
+  if (cost === undefined) {
+    warnings.push(
+      omittedValueWarning(
+        'Claude Code wrote a cost-state record in an unknown shape; the session cost was omitted.',
+        costState.line,
+      ),
+    );
+    return {};
+  }
+  if (cost.hasUnknownModelCost) {
+    warnings.push(
+      omittedValueWarning(
+        'Claude Code could not price every model call; the session cost was omitted.',
+        costState.line,
+      ),
+    );
+    return {};
+  }
+  return { final_metrics: { total_cost_usd: cost.totalCostUsd } };
+};
 
 function assertSupportedUserBlocks(blocks: readonly SessionBlock[]): void {
   for (const block of blocks) {
