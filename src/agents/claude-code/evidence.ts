@@ -69,6 +69,17 @@ const HOOK_ATTACHMENT_RECORD_KEYS = new Set([
   'uuid',
   'version',
 ]);
+const HOOK_CONTEXT_RECORD_KEYS = new Set([
+  ...HOOK_ATTACHMENT_RECORD_KEYS,
+  'renderedRole',
+]);
+const HOOK_CONTEXT_KEYS = [
+  'type',
+  'content',
+  'hookEvent',
+  'hookName',
+  'toolUseID',
+];
 const OMITTED_ATTACHMENT_TYPES = new Set([
   'agent_listing_delta',
   'command_permissions',
@@ -857,7 +868,9 @@ function hasPairedHookContext(
     envelope === undefined ||
     nextEnvelope === undefined ||
     !hasOnlyKeys(envelope, HOOK_ATTACHMENT_RECORD_KEYS) ||
-    !hasOnlyKeys(nextEnvelope, HOOK_ATTACHMENT_RECORD_KEYS) ||
+    !hasOnlyKeys(nextEnvelope, HOOK_CONTEXT_RECORD_KEYS) ||
+    (nextEnvelope.renderedRole !== undefined &&
+      nextEnvelope.renderedRole !== 'system') ||
     record.rendered !== undefined ||
     nextRecord?.type !== 'attachment' ||
     typeof record.sessionId !== 'string' ||
@@ -876,13 +889,12 @@ function hasPairedHookContext(
       'stdout',
       'toolUseID',
     ]) ||
-    !hasExactKeys(nextAttachment, [
-      'type',
-      'content',
-      'hookEvent',
-      'hookName',
-      'toolUseID',
-    ]) ||
+    !(
+      hasExactKeys(nextAttachment, HOOK_CONTEXT_KEYS) ||
+      hasExactKeys(nextAttachment, [...HOOK_CONTEXT_KEYS, 'isStartup'])
+    ) ||
+    (nextAttachment.isStartup !== undefined &&
+      typeof nextAttachment.isStartup !== 'boolean') ||
     nextAttachment.type !== 'hook_additional_context' ||
     typeof attachment.command !== 'string' ||
     attachment.content !== '' ||
