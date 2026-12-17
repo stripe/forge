@@ -248,6 +248,7 @@ function normalizeRecords(
   validateSessionMetadata(records[0], input.sessionId, input.sessionSource);
   if (records[0].payload.cli_version !== input.agentVersion)
     throw new Error('Codex rollout version differs from the adapter pin.');
+  const modelOf = turnModels(records, input.model);
   const actualUsers = identifyUserMessages(records);
   const itemResponses = indexItemResponses(records);
   const steps: AtifStep[] = [];
@@ -307,14 +308,14 @@ function normalizeRecords(
     if (record.type === 'world_state') {
       if (activeTurn === undefined || userInTurn)
         throw new IncompleteRolloutError();
-      worldState = validateWorldState(payload, input.model, worldState);
+      worldState = validateWorldState(payload, modelOf(activeTurn), worldState);
       continue;
     }
     if (record.type === 'turn_context') {
       if (
         activeTurn === undefined ||
         payload.turn_id !== activeTurn ||
-        payload.model !== input.model
+        payload.model !== modelOf(activeTurn)
       )
         throw new Error('Codex turn context differs from the selected turn.');
       turnCwd = typeof payload.cwd === 'string' ? payload.cwd : undefined;
@@ -414,7 +415,7 @@ function normalizeRecords(
           const step = add(
             {
               source: 'agent',
-              model_name: input.model,
+              model_name: modelOf(activeTurn),
               message: '',
               tool_calls: [
                 {
@@ -436,7 +437,10 @@ function normalizeRecords(
         }
       } else if (type === 'thread_settings_applied') {
         if (activeTurn !== undefined) throw new IncompleteRolloutError();
-        validateThreadSettings(payload, input.model);
+        validateThreadSettings(
+          payload,
+          modelOf(nextStartedTurnId(records, index)),
+        );
       } else if (type === 'token_count') {
         if (payload.info !== null && payload.info !== undefined)
           object(payload.info);
@@ -490,7 +494,7 @@ function normalizeRecords(
         assistantInTurn = true;
         lastAssistantMessage = text;
         add(
-          { source: 'agent', message: text, model_name: input.model },
+          { source: 'agent', message: text, model_name: modelOf(activeTurn) },
           record,
           index,
         );
@@ -520,7 +524,7 @@ function normalizeRecords(
       const step = add(
         {
           source: 'agent',
-          model_name: input.model,
+          model_name: modelOf(activeTurn),
           message: '',
           tool_calls: [
             {
@@ -598,7 +602,7 @@ function normalizeRecords(
         add(
           {
             source: 'agent',
-            model_name: input.model,
+            model_name: modelOf(activeTurn),
             message: '',
             reasoning_content: text,
           },
@@ -642,6 +646,45 @@ function normalizeRecords(
     warnings,
   };
 }
+
+type TurnModel = (turnId: unknown) => string;
+
+/**
+ * Each turn is checked against the selected model, unless the rollout switches
+ * models between turns: then against its own `turn_context` model, and the
+ * selected model must be the last turn's.
+ */
+const turnModels = (
+  records: readonly RolloutRecord[],
+  selected: string,
+): TurnModel => {
+  const models = new Map<unknown, string>();
+  for (const { type, payload } of records)
+    if (
+      type === 'turn_context' &&
+      typeof payload.model === 'string' &&
+      !models.has(payload.turn_id)
+    )
+      models.set(payload.turn_id, payload.model);
+  if (new Set(models.values()).size < 2) return () => selected;
+  if ([...models.values()].at(-1) !== selected)
+    throw new Error(
+      'Codex rollout ends on a model other than the selected one.',
+    );
+  return (turnId) => models.get(turnId) ?? selected;
+};
+
+/** Thread settings apply to the turn that starts after them. */
+const nextStartedTurnId = (
+  records: readonly RolloutRecord[],
+  index: number,
+): unknown =>
+  records.find(
+    (record, later) =>
+      later > index &&
+      record.type === 'event_msg' &&
+      record.payload.type === 'task_started',
+  )?.payload.turn_id;
 
 /** Match live user events to response items, excluding native startup context. */
 function identifyUserMessages(

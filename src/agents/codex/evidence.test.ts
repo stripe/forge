@@ -3628,6 +3628,122 @@ describe('Codex exact rollout evidence', () => {
     }
   });
 
+  // A conversation whose user switches models with `/model`, or by resuming
+  // with another `--model`.
+  const SWITCHED_MODEL = 'switched-model';
+  function turnOn(model: unknown, turnNumber: number) {
+    return capturedTurn(
+      `Prompt ${turnNumber}.`,
+      `Response ${turnNumber}.`,
+      `turn-${turnNumber}`,
+    ).map((entry) =>
+      entry.type === 'turn_context'
+        ? record('turn_context', { ...entry.payload, model })
+        : entry,
+    );
+  }
+  function worldStateOn(model: string, turnNumber: number) {
+    if (turnNumber > 1)
+      return record('world_state', { full: false, state: { model } });
+    const full = capturedWorldState().payload;
+    return record('world_state', {
+      ...full,
+      state: { ...(full.state as Record<string, unknown>), model },
+    });
+  }
+  function threadSettingsOn(model: string) {
+    const settings = capturedThreadSettings({ model });
+    (
+      settings.payload.thread_settings as {
+        collaboration_mode: { settings: Record<string, unknown> };
+      }
+    ).collaboration_mode.settings.model = model;
+    return settings;
+  }
+  function switchingRollout(models: readonly string[]) {
+    return [
+      METADATA,
+      ...models.flatMap((model, index) => {
+        const turn = turnOn(model, index + 1);
+        turn.splice(1, 0, worldStateOn(model, index + 1));
+        return index === 0 ? turn : [threadSettingsOn(model), ...turn];
+      }),
+    ];
+  }
+  async function unavailableCode(records: readonly unknown[]) {
+    const evidence = await load(records);
+    return evidence.kind === 'unavailable' ? evidence.reason.code : undefined;
+  }
+
+  it('names each agent step by its own turn model when the rollout switches models', async () => {
+    for (const models of [
+      [SWITCHED_MODEL, MODEL],
+      [MODEL, SWITCHED_MODEL, MODEL],
+    ]) {
+      const evidence = await load(switchingRollout(models));
+      assert.equal(evidence.kind, 'available', models.join(' then '));
+      if (evidence.kind !== 'available')
+        throw new Error('Expected native Codex evidence.');
+      const trajectory = parseAtifTrajectory(evidence.trajectory);
+      assert.deepEqual(
+        trajectory.steps
+          .filter(({ source }) => source === 'agent')
+          .map(({ model_name }) => model_name),
+        models,
+      );
+      assert.equal(trajectory.agent.model_name, MODEL);
+    }
+  });
+
+  it('rejects a rollout that switches models but does not end on the selected model', async () => {
+    assert.equal(
+      await unavailableCode(switchingRollout([MODEL, SWITCHED_MODEL])),
+      'source_invalid',
+    );
+  });
+
+  it('still rejects a single-model rollout on another model as incomplete', async () => {
+    assert.equal(
+      await unavailableCode(switchingRollout([SWITCHED_MODEL, SWITCHED_MODEL])),
+      'source_incomplete',
+    );
+  });
+
+  it('checks world state and thread settings against their own turn model when the rollout switches models', async () => {
+    const isPatch = (entry: {
+      type: string;
+      payload: Record<string, unknown>;
+    }) => entry.type === 'world_state' && entry.payload.full === false;
+    const isSettings = (entry: {
+      type: string;
+      payload: Record<string, unknown>;
+    }) => entry.payload.type === 'thread_settings_applied';
+    const staleWorldState = switchingRollout([SWITCHED_MODEL, MODEL]).map(
+      (entry) => (isPatch(entry) ? worldStateOn(SWITCHED_MODEL, 2) : entry),
+    );
+    const staleSettings = switchingRollout([SWITCHED_MODEL, MODEL]).map(
+      (entry) => (isSettings(entry) ? threadSettingsOn(SWITCHED_MODEL) : entry),
+    );
+    assert.equal(await unavailableCode(staleWorldState), 'source_incomplete');
+    assert.equal(await unavailableCode(staleSettings), 'source_incomplete');
+  });
+
+  it('rejects a turn context whose model is missing or not a string when the rollout switches models', async () => {
+    for (const model of [undefined, 5]) {
+      const records = [
+        METADATA,
+        ...turnOn(SWITCHED_MODEL, 1),
+        ...turnOn(MODEL, 2),
+        ...turnOn(model, 3),
+      ];
+      assert.equal(
+        await unavailableCode(records),
+        'source_invalid',
+        `${model}`,
+      );
+    }
+  });
+
   it('normalizes primary terminal sessions only when explicitly selected', async () => {
     const raw = jsonl([
       record('session_meta', { ...METADATA.payload, source: 'cli' }),
