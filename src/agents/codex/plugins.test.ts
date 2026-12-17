@@ -446,6 +446,7 @@ bearer_token_env_var = "${credential}"
     });
     const receipt = await test.install();
     assert.deepEqual(parseAgentPluginInstallationReceipt(receipt), receipt);
+    assert.equal(receipt.installation, 'native');
     assert.equal(receipt.marketplace_commit, commit);
     assert.deepEqual(receipt.source, { kind: 'marketplace-path' });
     assert.equal(receipt.installed_tree.file_count, 1);
