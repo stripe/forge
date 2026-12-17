@@ -1,5 +1,5 @@
 id: stripe-integration-public-evals/payments-surcharging
-version: 1.0.0
+version: 1.1.0
 task: |-
   We run a B2B SaaS platform and our payment processing costs have been eating into our margins. Our finance team wants us to pass credit card processing fees on to customers who choose to pay by credit card, while customers who pay by bank transfer should not be charged extra.
 
@@ -26,7 +26,7 @@ judging_criteria:
     requirement_level: MUST
   - value: 'MUST: Uses Payment Element (not Card Element or card-only mode) to support both card and bank transfer payment methods'
     requirement_level: MUST
-  - value: 'MUST: Dynamically recalculates and updates the PaymentIntent amount when the customer switches between card and bank transfer'
+  - value: 'MUST: When the customer switches between card and bank transfer, updates the displayed total from a server-computed quote before confirmation and charges a server-computed amount for the confirmed method. Accepts updating an existing PaymentIntent or creating it at confirmation through a deferred-intent flow, including server-side confirmation with a ConfirmationToken. Keeps the Payment Element amount in sync with the quote using the chosen flow''s documented update mechanism.'
     requirement_level: MUST
   - value: 'MUST NOT apply surcharge when the customer selects ACH/bank account as the payment method'
     requirement_level: MUST

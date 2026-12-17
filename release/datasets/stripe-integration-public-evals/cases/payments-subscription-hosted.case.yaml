@@ -1,5 +1,5 @@
 id: stripe-integration-public-evals/payments-subscription-hosted
-version: 1.0.0
+version: 1.1.0
 task: |-
   I'm building a newsletter platform where readers can subscribe to premium content for $12/month. When a reader clicks "Subscribe," they should go through a payment flow. After subscribing, they should be able to manage or cancel their subscription on their own.
 
@@ -43,4 +43,4 @@ judging_criteria:
   - value: 'MUST NOT pass payment_method_types to any Stripe API call — dynamic payment methods must remain enabled. If payment_method_types is absent from all Stripe API calls, this expectation PASSES regardless of which Stripe API is used.'
     requirement_level: MUST
   - value: 'Includes the parameter integration_identifier in the checkout.sessions.create call'
-    requirement_level: SHOULD
+    requirement_level: OPTIONAL

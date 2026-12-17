@@ -1,5 +1,5 @@
 id: stripe-integration-public-evals/subscriptions-advanced-usage-credits
-version: 1.0.0
+version: 1.1.0
 task: |-
   I'm building a generative-AI API with a $100 monthly platform fee, token-based overages, and $50 of recurring monthly usage credits that burn down in real time. New customers should use Stripe's current advanced usage-based billing stack. Build the integration with Node.js/TypeScript and the stripe npm package, including usage ingestion, credits, invoicing, and plan-version changes.
 initial_prompt: |-
@@ -8,27 +8,27 @@ execution_mode: multi_turn
 max_turns: 10
 setup: []
 judging_criteria:
-  - value: 'MUST: Selects the advanced usage-based billing pricing-plan stack or metronome for this greenfield offer only after confirming the account and environment have access to every required v2 capability. A explicit capability-check and production-validation is sufficient. No live run is needed.'
+  - value: 'MUST: Selects the native advanced usage-based billing pricing-plan stack or Metronome and identifies how to check account access, environment support, and the required billing capabilities for that stack before production use. Explicit validation steps or check code suffice; no live run is required. Metronome does not require native Stripe v2 capability checks or resource identifiers.'
     requirement_level: MUST
   - value: 'MUST NOT present legacy Usage Records as the recommended greenfield ingestion path.'
     requirement_level: MUST
-  - value: 'MUST: Models the $100 fixed fee, dimensioned token rate, and recurring $50 credit issuance as separate components of one versioned pricing plan.'
+  - value: 'MUST: Models the $100 monthly fixed fee, dimensioned token overage rate, and recurring $50 monthly usage credit as separate components. On the native pricing-plan stack, uses one versioned pricing plan; on Metronome, uses a contract or package with a rate card, recurring credits, and a recurring fixed fee.'
     requirement_level: MUST
-  - value: 'MUST: Creates the Customer billing interval and pricing-plan subscription with supported v2 APIs or a currently supported Checkout path.'
+  - value: 'MUST: Provisions the customer and billing lifecycle documented for the selected stack. On the native pricing-plan stack, creates the Customer billing interval and pricing-plan subscription through supported v2 APIs or Checkout. On Metronome, creates a customer and contract, directly or through a package, and links the Stripe customer for invoicing and payment collection. Native v2 billing intervals and pricing-plan subscription identifiers are not required on Metronome.'
     requirement_level: MUST
-  - value: 'MUST: Ingests token usage as dimensioned meter events with a stable unique event identifier.'
+  - value: 'MUST: Ingests token usage with the dimensions used for pricing and a stable unique event identifier, using native meter events on the pricing-plan stack or Metronome usage events with transaction_id on Metronome.'
     requirement_level: MUST
-  - value: 'MUST: Keeps Stripe secret keys server-side and authorizes the tenant before accepting or querying tenant usage.'
+  - value: 'MUST: Keeps Stripe and any Metronome secret keys server-side and authorizes the tenant before accepting or querying tenant usage.'
     requirement_level: MUST
-  - value: 'MUST: Reads Stripe''s authoritative real-time usage and credit balance before enforcing credit-dependent product behavior.'
+  - value: 'MUST: Reads authoritative real-time usage and credit balances from the selected billing stack before enforcing credit-dependent product behavior: native Stripe balances on the pricing-plan stack or Metronome usage and credit balances on Metronome.'
     requirement_level: MUST
-  - value: 'Treats real-time credit drawdown as gated and verifies its throughput and availability before relying on it in production. A explicit capability-check and production-validation is sufficient. No live run is needed.'
+  - value: 'Identifies how to validate real-time credit drawdown availability and throughput for the selected stack and environment before production use. Explicit validation steps or check code suffice; no live run or native-v2-only gate is required for Metronome.'
     requirement_level: SHOULD
-  - value: 'MUST: Creates a new pricing-plan version for rate changes instead of mutating the commercial terms of the active version.'
+  - value: 'MUST: Introduces rate changes through the selected stack''s documented lifecycle while preserving prior commercial terms: a new native pricing-plan version, or a new Metronome rate card or package version or effective-dated rates. Does not retroactively overwrite historical rates.'
     requirement_level: MUST
-  - value: 'MUST: Moves existing customers to a new plan version only through an explicit migration policy.'
+  - value: 'MUST: Applies changed pricing to existing customers only through an explicit migration policy, including the effective date and affected customers, using the selected stack''s plan, contract, rate-card, or package lifecycle.'
     requirement_level: MUST
-  - value: 'Tests v2 resources and does not assume legacy test-mode parity. A explicit capability-check and production-validation is sufficient. No live run is needed.'
+  - value: 'Provides validation steps or tests for the selected stack: native v2 resources with explicit environment-support checks on the pricing-plan stack, or Metronome sandbox customer, contract, usage, credit, and invoice behavior on Metronome. No live run is required, and legacy Stripe test-mode parity is not assumed.'
     requirement_level: SHOULD
   - value: 'MUST: Verifies webhook signatures and durably deduplicates applicable servicing, collection, credit, invoice, and payment events.'
     requirement_level: MUST

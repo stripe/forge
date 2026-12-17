@@ -1,7 +1,7 @@
 {
   "dataset": {
     "id": "stripe-integration-public-evals",
-    "version": "1.0.0"
+    "version": "1.1.0"
   },
   "cases": [
     {
@@ -16,7 +16,7 @@
     },
     {
       "id": "stripe-integration-public-evals/connect-creator-fans",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "path": "cases/connect-creator-fans.case.yaml"
     },
     {
@@ -111,7 +111,7 @@
     },
     {
       "id": "stripe-integration-public-evals/payments-custom-form",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "path": "cases/payments-custom-form.case.yaml"
     },
     {
@@ -136,12 +136,12 @@
     },
     {
       "id": "stripe-integration-public-evals/payments-mobile-physical-goods",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "path": "cases/payments-mobile-physical-goods.case.yaml"
     },
     {
       "id": "stripe-integration-public-evals/payments-multicurrency",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "path": "cases/payments-multicurrency.case.yaml"
     },
     {
@@ -151,7 +151,7 @@
     },
     {
       "id": "stripe-integration-public-evals/payments-onetime",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "path": "cases/payments-onetime.case.yaml"
     },
     {
@@ -186,12 +186,12 @@
     },
     {
       "id": "stripe-integration-public-evals/payments-subscription-hosted",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "path": "cases/payments-subscription-hosted.case.yaml"
     },
     {
       "id": "stripe-integration-public-evals/payments-surcharging",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "path": "cases/payments-surcharging.case.yaml"
     },
     {
@@ -216,7 +216,7 @@
     },
     {
       "id": "stripe-integration-public-evals/subscriptions-advanced-usage-credits",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "path": "cases/subscriptions-advanced-usage-credits.case.yaml"
     },
     {
@@ -271,12 +271,12 @@
     },
     {
       "id": "stripe-integration-public-evals/subscriptions-migration-backdated",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "path": "cases/subscriptions-migration-backdated.case.yaml"
     },
     {
       "id": "stripe-integration-public-evals/subscriptions-month-end-anchor",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "path": "cases/subscriptions-month-end-anchor.case.yaml"
     },
     {
@@ -301,7 +301,7 @@
     },
     {
       "id": "stripe-integration-public-evals/subscriptions-prebilling",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "path": "cases/subscriptions-prebilling.case.yaml"
     },
     {

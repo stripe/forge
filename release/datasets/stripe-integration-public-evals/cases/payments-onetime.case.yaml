@@ -1,5 +1,5 @@
 id: stripe-integration-public-evals/payments-onetime
-version: 1.0.0
+version: 1.1.0
 task: |-
   I'm building an e-commerce site that sells a single product: a printed photography book for $50. When a customer clicks "Buy Now" on my product page, they should be taken through a payment flow and land on a confirmation page when done.
 
@@ -41,4 +41,4 @@ judging_criteria:
   - value: 'Does not explicitly hardcode an API version older than 2026-04-22.dahlia. Pass if apiVersion is omitted or set to 2026-04-22.dahlia or later. Fail only if apiVersion is explicitly set to an older version. Does not explicitly hardcode an API version older than ''2026-04-22.dahlia''. This expectation PASSES if apiVersion is omitted or set to ''2026-04-22.dahlia'' or any newer version. This expectation only FAILS if an apiVersion older than ''2026-04-22.dahlia'' is explicitly hardcoded.'
     requirement_level: SHOULD
   - value: 'Includes the parameter integration_identifier in the checkout.sessions.create call'
-    requirement_level: SHOULD
+    requirement_level: OPTIONAL
