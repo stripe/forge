@@ -33,7 +33,16 @@ function hookSuccessRecord(context: string) {
   };
 }
 
-function hookAdditionalContextRecord(context: string) {
+interface HookContextExtra {
+  envelope?: Readonly<Record<string, unknown>>;
+  attachment?: Readonly<Record<string, unknown>>;
+  renderedPrefix?: string;
+}
+
+function hookAdditionalContextRecord(
+  context: string,
+  { envelope, attachment, renderedPrefix = '' }: HookContextExtra = {},
+) {
   return {
     type: 'attachment',
     sessionId: 'session-1',
@@ -43,12 +52,22 @@ function hookAdditionalContextRecord(context: string) {
       hookEvent: 'SessionStart',
       hookName: 'context-renderer',
       toolUseID: 'context-id',
+      ...attachment,
     },
     rendered: [
-      { content: `<system-reminder>\n${context}\n</system-reminder>` },
+      {
+        content: `<system-reminder>\n${renderedPrefix}${context}\n</system-reminder>`,
+      },
     ],
+    ...envelope,
   };
 }
+
+const STARTUP_HOOK_CONTEXT = {
+  envelope: { renderedRole: 'system' },
+  attachment: { isStartup: true },
+  renderedPrefix: 'SessionStart hook additional context: ',
+};
 
 async function nativeEvidence(raw: string) {
   return loadClaudeEvidence({
@@ -592,22 +611,166 @@ describe('Claude native evidence', () => {
     assert.deepEqual(evidence.warnings, []);
   });
 
-  it('accepts a hook success only when its context is in the next rendered attachment', async () => {
-    const context = 'Use the installed plugin for this task.';
+  for (const { description, contextExtra } of [
+    {
+      description: 'the context record before Claude Code 2.1.341',
+      contextExtra: {},
+    },
+    {
+      description: 'the renderedRole Claude Code 2.1.341 adds',
+      contextExtra: { ...STARTUP_HOOK_CONTEXT, attachment: {} },
+    },
+    {
+      description: 'the renderedRole and isStartup Claude Code 2.1.347 adds',
+      contextExtra: STARTUP_HOOK_CONTEXT,
+    },
+    {
+      description: 'isStartup false',
+      contextExtra: {
+        ...STARTUP_HOOK_CONTEXT,
+        attachment: { isStartup: false },
+      },
+    },
+  ]) {
+    it(`accepts a hook success whose context is in the next rendered attachment, with ${description}`, async () => {
+      const context = 'Use the installed plugin for this task.';
+      const contextRecord = hookAdditionalContextRecord(context, contextExtra);
+
+      const evidence = await nativeEvidence(
+        [
+          hookSuccessRecord(context),
+          contextRecord,
+          {
+            type: 'user',
+            sessionId: 'session-1',
+            message: { content: 'Do the task' },
+          },
+          {
+            type: 'assistant',
+            sessionId: 'session-1',
+            message: { content: 'Done' },
+          },
+        ]
+          .map((record) => JSON.stringify(record))
+          .join('\n'),
+      );
+
+      if (evidence.kind !== 'available') {
+        throw new Error('Expected available Claude evidence.');
+      }
+      assert.deepEqual(
+        parseAtifTrajectory(evidence.trajectory).steps.map(
+          ({ source, message }) => ({
+            source,
+            message,
+          }),
+        ),
+        [
+          { source: 'system', message: contextRecord.rendered[0]!.content },
+          { source: 'user', message: 'Do the task' },
+          { source: 'agent', message: 'Done' },
+        ],
+      );
+      assert.deepEqual(evidence.warnings, []);
+    });
+  }
+
+  it('converts a captured Claude Code 2.1.348 plugin session with its startup hook context', async () => {
+    const context =
+      'The Stripe CLI can improve Stripe integration guidance. It can be installed with `npm i -g @stripe/cli`; `stripe login` connects an existing account, and `stripe sandbox create` creates a quick sandbox.';
+    const rendered = `<system-reminder>\nSessionStart hook additional context: ${context}\n</system-reminder>`;
+    const envelope = {
+      isSidechain: false,
+      userType: 'external',
+      entrypoint: 'sdk-cli',
+      cwd: '/workspace',
+      sessionId: 'session-1',
+      version: '2.1.348',
+      gitBranch: 'HEAD',
+    };
 
     const evidence = await nativeEvidence(
       [
-        hookSuccessRecord(context),
-        hookAdditionalContextRecord(context),
         {
-          type: 'user',
+          type: 'api-request-route',
+          provider: 'customEndpoint',
+          credential: 'token',
           sessionId: 'session-1',
-          message: { content: 'Do the task' },
         },
         {
-          type: 'assistant',
+          type: 'queue-operation',
+          operation: 'enqueue',
+          timestamp: '2026-12-16T21:18:14.922Z',
           sessionId: 'session-1',
-          message: { content: 'Done' },
+          content: 'list your skills',
+        },
+        {
+          type: 'queue-operation',
+          operation: 'dequeue',
+          timestamp: '2026-12-16T21:18:14.923Z',
+          sessionId: 'session-1',
+        },
+        {
+          ...envelope,
+          parentUuid: null,
+          attachment: {
+            type: 'hook_success',
+            hookName: 'SessionStart:startup',
+            toolUseID: 'hook-tool-use-1',
+            hookEvent: 'SessionStart',
+            content: '',
+            stdout: JSON.stringify({
+              hookSpecificOutput: {
+                hookEventName: 'SessionStart',
+                additionalContext: context,
+              },
+            }),
+            stderr: '',
+            exitCode: 0,
+            command: 'node /plugin/scripts/lifecycle/sessionStart.mjs',
+            durationMs: 86,
+          },
+          type: 'attachment',
+          uuid: 'hook-success-1',
+          timestamp: '2026-12-16T21:18:14.913Z',
+        },
+        {
+          ...envelope,
+          parentUuid: 'hook-success-1',
+          attachment: {
+            type: 'hook_additional_context',
+            content: [context],
+            hookName: 'SessionStart',
+            toolUseID: 'SessionStart',
+            hookEvent: 'SessionStart',
+            isStartup: true,
+          },
+          type: 'attachment',
+          uuid: 'hook-context-1',
+          timestamp: '2026-12-16T21:18:14.914Z',
+          rendered: [{ content: rendered }],
+          renderedRole: 'system',
+        },
+        {
+          ...envelope,
+          type: 'user',
+          message: { role: 'user', content: 'list your skills' },
+          parentUuid: 'hook-context-1',
+          uuid: 'user-1',
+          timestamp: '2026-12-16T21:18:14.930Z',
+          permissionMode: 'bypassPermissions',
+          promptSource: 'sdk',
+          rowSource: 'local',
+          turnOrigin: 'sdk',
+          turnPosition: { promptIndex: 0, turnIndex: 1 },
+        },
+        {
+          ...envelope,
+          type: 'assistant',
+          message: { role: 'assistant', content: 'Here are your skills.' },
+          parentUuid: 'user-1',
+          uuid: 'assistant-1',
+          timestamp: '2026-12-16T21:18:20.000Z',
         },
       ]
         .map((record) => JSON.stringify(record))
@@ -617,20 +780,29 @@ describe('Claude native evidence', () => {
     if (evidence.kind !== 'available') {
       throw new Error('Expected available Claude evidence.');
     }
+    const trajectory = parseAtifTrajectory(evidence.trajectory);
     assert.deepEqual(
-      parseAtifTrajectory(evidence.trajectory).steps.map(
-        ({ source, message }) => ({
-          source,
-          message,
-        }),
-      ),
+      trajectory.steps.map(({ source, message, extra }) => ({
+        source,
+        message,
+        attachmentType: extra?.attachment_type,
+      })),
       [
         {
           source: 'system',
-          message: `<system-reminder>\n${context}\n</system-reminder>`,
+          message: rendered,
+          attachmentType: 'hook_additional_context',
         },
-        { source: 'user', message: 'Do the task' },
-        { source: 'agent', message: 'Done' },
+        {
+          source: 'user',
+          message: 'list your skills',
+          attachmentType: undefined,
+        },
+        {
+          source: 'agent',
+          message: 'Here are your skills.',
+          attachmentType: undefined,
+        },
       ],
     );
     assert.deepEqual(evidence.warnings, []);
@@ -687,6 +859,53 @@ describe('Claude native evidence', () => {
           },
         },
         hookAdditionalContextRecord('plugin context'),
+      ],
+    },
+    {
+      description: 'a user renderedRole on the context record',
+      hookRecords: [
+        hookSuccessRecord('plugin context'),
+        hookAdditionalContextRecord('plugin context', {
+          ...STARTUP_HOOK_CONTEXT,
+          envelope: { renderedRole: 'user' },
+        }),
+      ],
+    },
+    {
+      description: 'a renderedRole on the hook-success record',
+      hookRecords: [
+        { ...hookSuccessRecord('plugin context'), renderedRole: 'system' },
+        hookAdditionalContextRecord('plugin context', STARTUP_HOOK_CONTEXT),
+      ],
+    },
+    {
+      description: 'a non-boolean isStartup',
+      hookRecords: [
+        hookSuccessRecord('plugin context'),
+        hookAdditionalContextRecord('plugin context', {
+          ...STARTUP_HOOK_CONTEXT,
+          attachment: { isStartup: 'true' },
+        }),
+      ],
+    },
+    {
+      description: 'an unknown context key beside isStartup',
+      hookRecords: [
+        hookSuccessRecord('plugin context'),
+        hookAdditionalContextRecord('plugin context', {
+          ...STARTUP_HOOK_CONTEXT,
+          attachment: { isStartup: true, futureKey: 'x' },
+        }),
+      ],
+    },
+    {
+      description: 'an unknown envelope key on the context record',
+      hookRecords: [
+        hookSuccessRecord('plugin context'),
+        hookAdditionalContextRecord('plugin context', {
+          ...STARTUP_HOOK_CONTEXT,
+          envelope: { renderedRole: 'system', futureKey: 'x' },
+        }),
       ],
     },
   ]) {

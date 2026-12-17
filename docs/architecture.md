@@ -1329,6 +1329,8 @@ from criterion judging. A `hook_success` record is bookkeeping only when its
 validated output has a single nonempty `additionalContext` repeated in the
 immediately following rendered `hook_additional_context` record. That following
 record supplies the system step; missing or mismatched pairs trigger fallback.
+That record may also carry `renderedRole: system` and a boolean `isStartup`, as
+Claude Code 2.1.341+ and 2.1.347 write.
 Empty session-context bookkeeping is ignored. Prompt snapshots stay in the
 restricted native source and add a partial-detail warning until their per-call
 semantics can be normalized faithfully. A snapshot's `contextRendering` key is
