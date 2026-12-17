@@ -3709,23 +3709,41 @@ describe('Codex exact rollout evidence', () => {
     );
   });
 
-  it('checks world state and thread settings against their own turn model when the rollout switches models', async () => {
-    const isPatch = (entry: {
-      type: string;
-      payload: Record<string, unknown>;
-    }) => entry.type === 'world_state' && entry.payload.full === false;
-    const isSettings = (entry: {
-      type: string;
-      payload: Record<string, unknown>;
-    }) => entry.payload.type === 'thread_settings_applied';
+  it('checks world state against its own turn model when the rollout switches models', async () => {
     const staleWorldState = switchingRollout([SWITCHED_MODEL, MODEL]).map(
-      (entry) => (isPatch(entry) ? worldStateOn(SWITCHED_MODEL, 2) : entry),
-    );
-    const staleSettings = switchingRollout([SWITCHED_MODEL, MODEL]).map(
-      (entry) => (isSettings(entry) ? threadSettingsOn(SWITCHED_MODEL) : entry),
+      (entry) =>
+        entry.type === 'world_state' && entry.payload.full === false
+          ? worldStateOn(SWITCHED_MODEL, 2)
+          : entry,
     );
     assert.equal(await unavailableCode(staleWorldState), 'source_incomplete');
+  });
+
+  it('checks thread settings against the next turn model when the rollout switches models', async () => {
+    const staleSettings = switchingRollout([SWITCHED_MODEL, MODEL]).map(
+      (entry) =>
+        entry.payload.type === 'thread_settings_applied'
+          ? threadSettingsOn(SWITCHED_MODEL)
+          : entry,
+    );
     assert.equal(await unavailableCode(staleSettings), 'source_incomplete');
+  });
+
+  it('rejects a model switch inside one turn', async () => {
+    const secondTurn = turnOn(MODEL, 2);
+    secondTurn.splice(
+      2,
+      0,
+      record('turn_context', { turn_id: 'turn-2', model: SWITCHED_MODEL }),
+    );
+    assert.equal(
+      await unavailableCode([
+        METADATA,
+        ...turnOn(SWITCHED_MODEL, 1),
+        ...secondTurn,
+      ]),
+      'source_invalid',
+    );
   });
 
   it('rejects a turn context whose model is missing or not a string when the rollout switches models', async () => {
