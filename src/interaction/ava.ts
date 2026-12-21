@@ -6,8 +6,15 @@ import {
 } from '../completionRetry.ts';
 import type { StrictCompletionResponseSchema } from '../contracts/completion.ts';
 import { boundedErrorMessage } from '../security/errorMessage.ts';
+import {
+  type AvaObservation,
+  type AvaStepInvoker,
+  type AvaTool,
+  type AvaToolCall,
+  runAvaAgentLoop,
+} from './avaAgentLoop.ts';
 import type {
-  InteractionCompletionInvoker,
+  InteractionCompletionRequest,
   InteractionHistoryMessage,
 } from './completion.ts';
 import {
@@ -36,6 +43,7 @@ export interface AvaRolePlayerOptions extends AvaPromptInputs {
 }
 
 export interface AvaRolePlayerExecutionOptions extends CompletionRetryOptions {
+  readonly tools?: readonly AvaTool[];
   /** Credentials to redact from custom invoker request-error diagnostics. */
   readonly redactionSecrets?: readonly string[];
 }
@@ -273,7 +281,7 @@ function validateGeneratedMessage(
 
 /** Engine-owned Ava state machine. It has no provider or credential authority. */
 export class AvaRolePlayer {
-  readonly #completion: InteractionCompletionInvoker;
+  readonly #invokeStep: AvaStepInvoker;
   readonly #executionOptions: AvaRolePlayerExecutionOptions;
   readonly #history: InteractionHistoryMessage[] = [];
   readonly #initialPrompt: string | undefined;
@@ -284,10 +292,10 @@ export class AvaRolePlayer {
 
   constructor(
     options: AvaRolePlayerOptions,
-    completion: InteractionCompletionInvoker,
+    invokeStep: AvaStepInvoker,
     executionOptions: AvaRolePlayerExecutionOptions = {},
   ) {
-    this.#completion = completion;
+    this.#invokeStep = invokeStep;
     this.#executionOptions = executionOptions;
     this.#initialPrompt = options.initialPrompt;
     this.#promptInputs = {
@@ -355,16 +363,39 @@ export class AvaRolePlayer {
         : continuationResponseFormat(remainingNeedIds),
       signal: this.#signal,
     } as const;
+    const turn = await runAvaAgentLoop(
+      this.#executionOptions.tools ?? [],
+      this.#signal,
+      (observations) => this.#decide(request, configuredOpening, observations),
+    );
+    if (turn.message) {
+      this.#history.push({ role: 'assistant', content: turn.message });
+    }
+    return turn;
+  }
+
+  async #decide(
+    request: InteractionCompletionRequest,
+    configuredOpening: boolean,
+    observations: readonly AvaObservation[],
+  ): Promise<AvaTurn | AvaToolCall> {
     let finalError: AvaError | undefined;
 
-    const outcome = await retryCompletion<AvaTurn>(
+    const outcome = await retryCompletion<AvaTurn | AvaToolCall>(
       this.#signal,
       this.#executionOptions,
       async (attempt, context) => {
         throwIfAborted(this.#signal);
         let raw: string;
         try {
-          const response = await this.#completion(request, context);
+          const response = await this.#invokeStep(
+            request,
+            context,
+            observations,
+          );
+          if (response && 'toolCall' in response && !('content' in response)) {
+            return { ok: true, value: response };
+          }
           if (!response || typeof response.content !== 'string') {
             throw new TypeError('Completion returned invalid content.');
           }
@@ -388,12 +419,10 @@ export class AvaRolePlayer {
           return { ok: false, error, parseFailure: malformed };
         }
         try {
-          const turn = initializing
-            ? this.#initializeFromResponse(raw, configuredOpening)
-            : this.#continueFromResponse(raw);
-          if (turn.message) {
-            this.#history.push({ role: 'assistant', content: turn.message });
-          }
+          const turn =
+            this.#needs === undefined
+              ? this.#initializeFromResponse(raw, configuredOpening)
+              : this.#continueFromResponse(raw);
           return { ok: true, value: turn };
         } catch (error) {
           if (isAbort(error, this.#signal)) throw error;

@@ -272,6 +272,76 @@ describe('runConversation', () => {
     );
   });
 
+  it('keeps actions private and retries only the decision after an observation', async () => {
+    const signal = new AbortController().signal;
+    const agent = session([
+      {
+        text: 'Here is your report.',
+        sessionId: 'persistent-session',
+        toolCalls: [],
+      },
+      {
+        text: 'I fixed the dates.',
+        sessionId: 'persistent-session',
+        toolCalls: [],
+      },
+    ]);
+    const completion = completions(
+      initialResponse(['Get the June report'], 'Can I have the June report?'),
+      continuationResponse([], ''),
+    );
+    const followUp = completions(
+      'invalid',
+      continuationResponse(['need_1'], 'Could you check the dates?'),
+    );
+    let actions = 0;
+    const ava = new AvaRolePlayer(
+      { task: 'Get the June report', signal },
+      async (request, attempt, observations) => {
+        if (observations[0]?.result === 'private: July') {
+          return followUp.invoke(request, attempt);
+        }
+        if (request.messages.at(-1)?.content === 'Here is your report.') {
+          return { toolCall: { name: 'readReport', input: 'dates' } };
+        }
+        return completion.invoke(request, attempt);
+      },
+      {
+        ...noRetryWait,
+        tools: [
+          {
+            name: 'readReport',
+            async execute(input, actionSignal) {
+              actions++;
+              assert.equal(input, 'dates');
+              assert.equal(actionSignal, signal);
+              return 'private: July';
+            },
+          },
+        ],
+      },
+    );
+    const result = await runConversation({
+      ava,
+      session: agent.value,
+      signal,
+      maxTurns: 2,
+    });
+
+    assert.equal(followUp.calls.length, 2);
+    assert.equal(actions, 1);
+    assert.equal(result.stopReason, 'task_complete');
+    assert.equal(result.avaAudit.decisions.length, 3);
+    assert.deepEqual(
+      agent.sent.map(({ message }) => message),
+      ['Can I have the June report?', 'Could you check the dates?'],
+    );
+    assert.doesNotMatch(
+      JSON.stringify([result, completion.calls, followUp.calls]),
+      /readReport|private: July/,
+    );
+  });
+
   it('rejects an invalid turn budget before invoking either participant', async () => {
     const completion = completions(new Error('must not be called'));
     const agent = session([]);
