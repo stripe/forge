@@ -951,6 +951,7 @@ async function executeInteraction(
       completions.invoke('role_player', request, signal, attempt),
     {
       ...retryOptions,
+      tools: [],
       redactionSecrets: completions.secrets,
       onRetryDecision: completions.recordRetryDecision,
       ...(waitBeforeCompletionRetry === undefined

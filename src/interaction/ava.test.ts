@@ -10,6 +10,7 @@ import {
   MAX_AVA_NEED_DESCRIPTION_CHARACTERS,
   MAX_AVA_NEEDS,
 } from './ava.ts';
+import { MAX_AVA_ACTIONS_PER_TURN } from './avaAgentLoop.ts';
 import type {
   InteractionCompletionInvoker,
   InteractionCompletionRequest,
@@ -89,6 +90,49 @@ const noRetryWait = {
 };
 
 describe('AvaRolePlayer', () => {
+  it('rejects unregistered actions and stops repeated actions at the turn limit', async () => {
+    const request = async () => ({
+      toolCall: { name: 'readReport', input: 'dates' },
+    });
+    const unavailable = new AvaRolePlayer({ task: 'Check a report' }, request, {
+      tools: [],
+    });
+    await assert.rejects(unavailable.nextTurn(), /unavailable tool/);
+
+    const execute = vi.fn(async () => 'No report yet');
+    const repeated = new AvaRolePlayer({ task: 'Check a report' }, request, {
+      tools: [{ name: 'readReport', execute }],
+    });
+    await assert.rejects(repeated.nextTurn(), /action limit/);
+    assert.equal(execute.mock.calls.length, MAX_AVA_ACTIONS_PER_TURN);
+  });
+
+  it('rejects an oversized observation before requesting another decision', async () => {
+    const request = vi.fn(async () => ({
+      toolCall: { name: 'readReport', input: 'dates' },
+    }));
+    const ava = new AvaRolePlayer({ task: 'Check a report' }, request, {
+      tools: [{ name: 'readReport', execute: async () => 'x'.repeat(100_000) }],
+    });
+    await assert.rejects(ava.nextTurn(), /size limit/);
+    assert.equal(request.mock.calls.length, 1);
+  });
+
+  it('does not start a tool if cancelled while choosing an action', async () => {
+    const controller = new AbortController();
+    const execute = vi.fn(async () => 'report');
+    const ava = new AvaRolePlayer(
+      { task: 'Check a report', signal: controller.signal },
+      async () => {
+        controller.abort();
+        return { toolCall: { name: 'readReport', input: 'dates' } };
+      },
+      { tools: [{ name: 'readReport', execute }] },
+    );
+    await assert.rejects(ava.nextTurn(), { name: 'AbortError' });
+    assert.equal(execute.mock.calls.length, 0);
+  });
+
   it('initializes bounded private needs with a strict structured request', async () => {
     const completion = scriptedCompletion(
       initialResponse(TWO_NEEDS, 'What should the checkout feel like?'),

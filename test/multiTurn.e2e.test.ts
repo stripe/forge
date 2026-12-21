@@ -88,6 +88,7 @@ describe('multi-turn CLI end to end', () => {
       ...transport,
       async complete(request, context) {
         assert.equal(Object.hasOwn(request, 'temperature'), false);
+        assert.equal(Object.hasOwn(request, 'tools'), false);
         purposes.push(request.purpose);
         const index = bodies.length;
         // Restore just the historical caller value; all other inputs are identical.
@@ -107,6 +108,7 @@ describe('multi-turn CLI end to end', () => {
         assert.equal(body.model, 'gpt-6.1-sol');
         assert.equal(body.max_output_tokens, 16_000);
         assert.equal(Object.hasOwn(body, 'temperature'), false);
+        assert.equal(Object.hasOwn(body, 'tools'), false);
         return result;
       },
     };
