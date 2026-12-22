@@ -1,3 +1,5 @@
 minimumReleaseAge: 10080
+overrides:
+  vite: 8.3.7
 allowBuilds:
   esbuild: true
