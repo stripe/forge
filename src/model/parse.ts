@@ -247,7 +247,17 @@ const FilesystemCheckSchema = z
       })
       .optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((check, context) => {
+    if (check.exists === false && check.contains !== undefined) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['contains'],
+        message:
+          'contains is not evaluated when exists is false and must be omitted',
+      });
+    }
+  });
 
 function toolCallInputsSchema(depth: number): z.ZodType<ToolCallCheckInputsV1> {
   const scalar = z.union([
@@ -307,7 +317,40 @@ const ChecksSchema = z
     file_checks: z.array(FilesystemCheckSchema).max(1_000).optional(),
     tool_call_checks: z.array(ToolCallCheckSchema).max(1_000).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((checks, context) => {
+    const absentPaths = new Set(
+      (checks.file_checks ?? [])
+        .filter((c) => c.exists === false)
+        .map((c) => c.file),
+    );
+    if (absentPaths.size === 0) return;
+    for (const [i, path] of (checks.files_created ?? []).entries()) {
+      if (absentPaths.has(path)) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['files_created', i],
+          message:
+            'path is required absent by file_checks but required to exist by files_created',
+        });
+      }
+    }
+    const existPaths = new Set(
+      (checks.file_checks ?? [])
+        .filter((c) => c.exists !== false)
+        .map((c) => c.file),
+    );
+    for (const [i, check] of (checks.file_checks ?? []).entries()) {
+      if (check.exists === false && existPaths.has(check.file)) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['file_checks', i, 'file'],
+          message:
+            'path is required absent but also required to exist in another file_checks entry',
+        });
+      }
+    }
+  });
 
 const CompatibleEvalCaseSchema = z
   .object({

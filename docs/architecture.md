@@ -1552,7 +1552,11 @@ one deterministic file check exists; it is not a workspace snapshot.
 An absence check requires a successful inspection establishing that the path
 is missing. Failed reads retain any inspected file existence, with an issue;
 unavailable content cannot pass a content check. Cancellation propagates
-through evidence collection.
+through evidence collection. A `file_checks` entry combining `exists: false`
+with `contains` is rejected at parse time, as `contains` is not evaluated for
+absent-file checks. A check block where the same path is required to exist in
+one entry and to be absent in another — including across `files_created` and
+`file_checks` — is likewise rejected at parse time.
 
 `file_checks` entries keep their optional `description`, and `files_created`
 entries are plain paths; neither has a label or requirement level, and both
