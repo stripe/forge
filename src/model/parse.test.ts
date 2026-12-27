@@ -612,6 +612,21 @@ checks:
 `),
       /required absent/,
     );
+    // omitted exists (defaults to true) + exists: false for same path
+    assert.throws(
+      () =>
+        parseEvalCaseYaml(`
+id: safe/case
+version: 0.1.0
+task: safe
+checks:
+  file_checks:
+    - file: output.txt
+    - file: output.txt
+      exists: false
+`),
+      /required absent/,
+    );
     assert.throws(
       () =>
         parseEvalCaseYaml(`
