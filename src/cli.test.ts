@@ -1432,6 +1432,30 @@ describe('Forge CLI', () => {
       assert.match(stderr, /--provider/);
       assert.match(stderr, /"anthropic"/);
     });
+
+    it('attributes the flag as --case-file when that flag resolves to a non-matrix case', async () => {
+      const fixture = await createBenchmarkFixture({
+        includeUnselectedCase: true,
+      });
+      let stderr = '';
+      const exitCode = await runCli(
+        [
+          'plan',
+          '--experiment',
+          fixture.experimentPath,
+          '--case-file',
+          fixture.unselectedCaseFilePath!,
+        ],
+        {
+          stderr: (text) => {
+            stderr += text;
+          },
+        },
+      );
+      assert.equal(exitCode, 2);
+      assert.match(stderr, /--case-file/);
+      assert.doesNotMatch(stderr, /--case[^-]/);
+    });
   });
 
   it('assembles the public Docker and agent defaults with explicit credentials', async () => {

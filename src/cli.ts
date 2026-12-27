@@ -169,7 +169,7 @@ function buildZeroMatchDiagnostic(
     });
   if (filters.caseId !== undefined)
     steps.push({
-      flag: '--case',
+      flag: filters.caseIdFlag,
       pred: (s) => s.case_id === filters.caseId,
       getValues: (s) => s.case_id,
     });
@@ -565,6 +565,7 @@ export async function runCli(
     }
     const filters: SelectionFilters = {
       caseId,
+      caseIdFlag: caseFilePath !== undefined ? '--case-file' : '--case',
       groupId: parsed.values.group,
       treatment: parsed.values.treatment,
       adapter: parsed.values.agent,
@@ -660,6 +661,7 @@ async function runPublicExperiment(
         savedSelections ??
         selectMatching(experiment.config, dataset, {
           caseId,
+          caseIdFlag: caseFilePath !== undefined ? '--case-file' : '--case',
           groupId: values.group,
           treatment: values.treatment,
           adapter: values.agent,
@@ -743,6 +745,7 @@ async function runPublicExperiment(
 interface SelectionFilters {
   readonly groupId: string | undefined;
   readonly caseId: string | undefined;
+  readonly caseIdFlag: '--case' | '--case-file';
   readonly treatment: string | undefined;
   readonly adapter: string | undefined;
   readonly provider: string | undefined;
