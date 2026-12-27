@@ -260,7 +260,7 @@ describe('workspace checks', () => {
   it('preserves known file existence when its content read fails', async () => {
     const checks = {
       file_checks: [
-        { file: 'forbidden.txt', exists: false },
+        { file: 'absent.txt', exists: false },
         { file: 'forbidden.txt', exists: true, contains: 'complete' },
       ],
     };
@@ -275,16 +275,12 @@ describe('workspace checks', () => {
     );
 
     assert.equal(evidence.complete, false);
-    assert.equal(evidence.entries[0]?.exists, true);
-    assert.equal(evidence.entries[0]?.kind, 'file');
-    assert.equal(evidence.entries[0]?.content_base64, undefined);
+    assert.equal(evidence.entries[1]?.exists, true);
+    assert.equal(evidence.entries[1]?.kind, 'file');
+    assert.equal(evidence.entries[1]?.content_base64, undefined);
     assert.doesNotMatch(JSON.stringify(evidence), /private/);
     assert.deepEqual(runWorkspaceChecks(checks, evidence), [
-      {
-        name: 'file_absent: forbidden.txt',
-        passed: false,
-        detail: 'Workspace evidence could not be read safely.',
-      },
+      { name: 'file_absent: absent.txt', passed: true },
       { name: 'file_exists: forbidden.txt', passed: true },
       {
         name: 'file_contains: forbidden.txt /complete/',

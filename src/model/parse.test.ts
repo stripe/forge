@@ -574,6 +574,64 @@ checks:
         parseEvalCaseYaml(`
 id: safe/case
 version: 0.1.0
+task: safe
+checks:
+  file_checks:
+    - file: output.txt
+      exists: false
+      contains: "pattern"
+`),
+      /contains.*omitted/,
+    );
+    assert.throws(
+      () =>
+        parseEvalCaseYaml(`
+id: safe/case
+version: 0.1.0
+task: safe
+checks:
+  files_created: [output.txt]
+  file_checks:
+    - file: output.txt
+      exists: false
+`),
+      /required absent/,
+    );
+    assert.throws(
+      () =>
+        parseEvalCaseYaml(`
+id: safe/case
+version: 0.1.0
+task: safe
+checks:
+  file_checks:
+    - file: output.txt
+      exists: true
+    - file: output.txt
+      exists: false
+`),
+      /required absent/,
+    );
+    // omitted exists (defaults to true) + exists: false for same path
+    assert.throws(
+      () =>
+        parseEvalCaseYaml(`
+id: safe/case
+version: 0.1.0
+task: safe
+checks:
+  file_checks:
+    - file: output.txt
+    - file: output.txt
+      exists: false
+`),
+      /required absent/,
+    );
+    assert.throws(
+      () =>
+        parseEvalCaseYaml(`
+id: safe/case
+version: 0.1.0
 id: safe/other
 version: 0.1.0
 task: safe
