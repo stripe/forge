@@ -1314,6 +1314,126 @@ describe('Forge CLI', () => {
     assert.ok(stderr.includes('Selection does not match the benchmark matrix'));
   });
 
+  describe('zero-match selector diagnostics', () => {
+    async function planWithFilters(
+      args: string[],
+    ): Promise<{ exitCode: number; stderr: string }> {
+      const fixture = await createBenchmarkFixture();
+      let stderr = '';
+      const exitCode = await runCli(
+        ['plan', '--experiment', fixture.experimentPath, ...args],
+        {
+          stderr: (text) => {
+            stderr += text;
+          },
+        },
+      );
+      return { exitCode, stderr };
+    }
+
+    it('preserves the error prefix on a zero-match --case filter', async () => {
+      const { exitCode, stderr } = await planWithFilters([
+        '--case',
+        'no-such-case',
+      ]);
+      assert.equal(exitCode, 2);
+      assert.match(stderr, /Selection does not match the benchmark matrix/);
+      assert.match(stderr, /--case/);
+      assert.match(stderr, /"case\/example"/);
+    });
+
+    it('shows available treatments on a zero-match --treatment filter', async () => {
+      const { exitCode, stderr } = await planWithFilters([
+        '--treatment',
+        'no-such-treatment',
+      ]);
+      assert.equal(exitCode, 2);
+      assert.match(stderr, /Selection does not match the benchmark matrix/);
+      assert.match(stderr, /--treatment/);
+      assert.match(stderr, /"baseline"/);
+    });
+
+    it('shows available adapters on a zero-match --agent filter', async () => {
+      const { exitCode, stderr } = await planWithFilters([
+        '--agent',
+        'no-such-adapter',
+      ]);
+      assert.equal(exitCode, 2);
+      assert.match(stderr, /Selection does not match the benchmark matrix/);
+      assert.match(stderr, /--agent/);
+      assert.match(stderr, /"claude-code"/);
+    });
+
+    it('shows available providers on a zero-match --provider filter', async () => {
+      const { exitCode, stderr } = await planWithFilters([
+        '--provider',
+        'no-such-provider',
+      ]);
+      assert.equal(exitCode, 2);
+      assert.match(stderr, /Selection does not match the benchmark matrix/);
+      assert.match(stderr, /--provider/);
+      assert.match(stderr, /"anthropic"/);
+    });
+
+    it('shows available models on a zero-match --model filter', async () => {
+      const { exitCode, stderr } = await planWithFilters([
+        '--model',
+        'no-such-model',
+      ]);
+      assert.equal(exitCode, 2);
+      assert.match(stderr, /Selection does not match the benchmark matrix/);
+      assert.match(stderr, /--model/);
+      assert.match(stderr, /"claude-sonnet"/);
+    });
+
+    it('shows available repetitions on a zero-match --repetition filter', async () => {
+      const { exitCode, stderr } = await planWithFilters([
+        '--repetition',
+        '99',
+      ]);
+      assert.equal(exitCode, 2);
+      assert.match(stderr, /Selection does not match the benchmark matrix/);
+      assert.match(stderr, /--repetition/);
+      assert.match(stderr, /"0"/);
+    });
+
+    it('narrows sequentially: shows --model options after --case matches', async () => {
+      const { exitCode, stderr } = await planWithFilters([
+        '--case',
+        'case/example',
+        '--model',
+        'no-such-model',
+      ]);
+      assert.equal(exitCode, 2);
+      assert.match(stderr, /--model/);
+      assert.match(stderr, /"claude-sonnet"/);
+      assert.doesNotMatch(stderr, /--case/);
+    });
+
+    it('does not reflect user-supplied filter values in the diagnostic', async () => {
+      const sentinelValue = 'sk-ant-not-a-real-key-12345';
+      const { exitCode, stderr } = await planWithFilters([
+        '--model',
+        sentinelValue,
+      ]);
+      assert.equal(exitCode, 2);
+      assert.doesNotMatch(stderr, new RegExp(sentinelValue));
+    });
+
+    it('shows available options when multiple filters combine to zero', async () => {
+      // --case matches, then --provider zeroes out
+      const { exitCode, stderr } = await planWithFilters([
+        '--case',
+        'case/example',
+        '--provider',
+        'openai',
+      ]);
+      assert.equal(exitCode, 2);
+      assert.match(stderr, /--provider/);
+      assert.match(stderr, /"anthropic"/);
+    });
+  });
+
   it('assembles the public Docker and agent defaults with explicit credentials', async () => {
     const fixture = await createBenchmarkFixture();
     const composition = await createDefaultCliComposition({

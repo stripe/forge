@@ -115,6 +115,106 @@ const SELECTOR_OPTIONS: readonly (keyof typeof HOST_CLI_OPTIONS)[] = [
   'repetition',
 ];
 
+// C0 controls (U+0000-U+001F), DEL (U+007F), C1 controls (U+0080-U+009F),
+// zero-width and bidi format chars (U+200B-U+200F), line/paragraph separators
+// (U+2028-U+2029), bidi embedding/override (U+202A-U+202E), bidi isolates
+// (U+2066-U+2069), and BOM (U+FEFF) must not appear unescaped in output.
+const SELECTOR_UNSAFE_CHARS =
+  /[\u0000-\u001f\u007f\u0080-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/gu;
+
+function sanitizeSelectorValue(value: string): string {
+  const codePoints = [...value];
+  const truncated = codePoints.length > 96;
+  const bounded = truncated ? codePoints.slice(0, 96).join('') : value;
+  const escaped = bounded.replace(SELECTOR_UNSAFE_CHARS, (c) => {
+    const cp = c.codePointAt(0)!;
+    return `\\u${cp.toString(16).padStart(4, '0')}`;
+  });
+  return truncated ? `${escaped}…` : escaped;
+}
+
+function formatSelectorOptions(
+  rawValues: readonly (string | undefined)[],
+): string {
+  const deduped = [
+    ...new Set(
+      rawValues.filter((v): v is string => v !== undefined && v.length > 0),
+    ),
+  ];
+  const sanitized = deduped.map(sanitizeSelectorValue);
+  if (sanitized.length === 0) return '(none available)';
+  const limit = 8;
+  const shown = sanitized.slice(0, limit).map((v) => JSON.stringify(v));
+  const overflow = sanitized.length - limit;
+  return overflow > 0
+    ? `${shown.join(', ')} (+${overflow} more)`
+    : shown.join(', ');
+}
+
+function buildZeroMatchDiagnostic(
+  expanded: readonly RunSelection[],
+  filters: SelectionFilters,
+): string {
+  type Step = {
+    readonly flag: string;
+    readonly pred: (s: RunSelection) => boolean;
+    readonly getValues: (s: RunSelection) => string | undefined;
+  };
+  const steps: Step[] = [];
+  if (filters.groupId !== undefined)
+    steps.push({
+      flag: '--group',
+      pred: (s) => s.group_id === filters.groupId,
+      getValues: (s) => s.group_id,
+    });
+  if (filters.caseId !== undefined)
+    steps.push({
+      flag: '--case',
+      pred: (s) => s.case_id === filters.caseId,
+      getValues: (s) => s.case_id,
+    });
+  if (filters.treatment !== undefined)
+    steps.push({
+      flag: '--treatment',
+      pred: (s) => s.treatment === filters.treatment,
+      getValues: (s) => s.treatment,
+    });
+  if (filters.adapter !== undefined)
+    steps.push({
+      flag: '--agent',
+      pred: (s) => s.agent.adapter === filters.adapter,
+      getValues: (s) => s.agent.adapter,
+    });
+  if (filters.provider !== undefined)
+    steps.push({
+      flag: '--provider',
+      pred: (s) => s.agent.provider === filters.provider,
+      getValues: (s) => s.agent.provider,
+    });
+  if (filters.model !== undefined)
+    steps.push({
+      flag: '--model',
+      pred: (s) => s.agent.model === filters.model,
+      getValues: (s) => s.agent.model,
+    });
+  if (filters.repetition !== undefined)
+    steps.push({
+      flag: '--repetition',
+      pred: (s) => s.repetition === filters.repetition,
+      getValues: (s) => String(s.repetition),
+    });
+  let candidates: readonly RunSelection[] = expanded;
+  for (const step of steps) {
+    const next = candidates.filter(step.pred);
+    if (next.length === 0) {
+      const available = formatSelectorOptions(candidates.map(step.getValues));
+      return `Selection does not match the benchmark matrix. No entry matches the ${step.flag} filter; available: ${available}.`;
+    }
+    candidates = next;
+  }
+  return 'Selection does not match the benchmark matrix.';
+}
+
 const USAGE = `Usage:
   forge validate --experiment <file> [--host]
   forge plan --experiment <file> [selection options]
@@ -677,7 +777,8 @@ function selectMatching(
   ) {
     throw new CliUsageError(`Unknown matrix group: ${filters.groupId}`);
   }
-  const matches = expandExperiment(experiment, dataset).filter(
+  const expanded = expandExperiment(experiment, dataset);
+  const matches = expanded.filter(
     (selection) =>
       (filters.groupId === undefined ||
         selection.group_id === filters.groupId) &&
@@ -694,7 +795,7 @@ function selectMatching(
         selection.repetition === filters.repetition),
   );
   if (matches.length === 0) {
-    throw new CliUsageError('Selection does not match the benchmark matrix.');
+    throw new CliUsageError(buildZeroMatchDiagnostic(expanded, filters));
   }
   return matches.map(parseRunSelection);
 }
